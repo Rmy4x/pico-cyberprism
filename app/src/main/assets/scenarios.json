@@ -1,0 +1,365 @@
+{
+  "schema_version": 1,
+  "scenarios": [
+    {
+      "id": "enterprise_zero_trust",
+      "title_zh": "企业零信任内网攻防推演",
+      "title_en": "Enterprise Zero-Trust Lateral Movement Defense",
+      "description_zh": "模拟外部渗透突破 DMZ 并试图横向移动至核心财务库与 AD 域控，通过空间隔离盾与诱饵蜜罐实现零信任拦截。",
+      "initial_health": 100,
+      "nodes": [
+        {"id": "edge", "label": "Internet Edge", "role": "perimeter", "pos": [0.0, 0.75, -0.85], "criticality": 2},
+        {"id": "waf", "label": "WAF Gateway", "role": "defense", "pos": [0.0, 0.50, -0.60], "criticality": 3},
+        {"id": "dmz_web", "label": "DMZ Web App", "role": "workload", "pos": [-0.45, 0.25, -0.35], "criticality": 3},
+        {"id": "api_gw", "label": "API Gateway", "role": "gateway", "pos": [0.45, 0.25, -0.35], "criticality": 4},
+        {"id": "iam", "label": "Zero-Trust IAM", "role": "identity", "pos": [0.0, 0.20, 0.0], "criticality": 5},
+        {"id": "app_cluster", "label": "App Cluster", "role": "workload", "pos": [-0.55, -0.05, 0.10], "criticality": 4},
+        {"id": "jumpbox", "label": "Ops Jumpbox", "role": "bastion", "pos": [0.55, -0.05, 0.10], "criticality": 4},
+        {"id": "ad_dc", "label": "AD Domain Ctrl", "role": "identity", "pos": [0.25, -0.35, 0.45], "criticality": 5},
+        {"id": "finance_db", "label": "Finance DB", "role": "crown_jewel", "pos": [-0.30, -0.45, 0.65], "criticality": 5},
+        {"id": "backup_vault", "label": "Immutable Backup", "role": "crown_jewel", "pos": [0.35, -0.55, 0.75], "criticality": 5},
+        {"id": "siem", "label": "SIEM Sensor", "role": "telemetry", "pos": [-0.85, 0.35, 0.25], "criticality": 3},
+        {"id": "honeypot", "label": "AI Decoy Pod", "role": "decoy", "pos": [0.85, 0.35, 0.25], "criticality": 2}
+      ],
+      "edges": [
+        {"from": "edge", "to": "waf"},
+        {"from": "waf", "to": "dmz_web"},
+        {"from": "waf", "to": "api_gw"},
+        {"from": "dmz_web", "to": "iam"},
+        {"from": "api_gw", "to": "iam"},
+        {"from": "dmz_web", "to": "app_cluster"},
+        {"from": "api_gw", "to": "jumpbox"},
+        {"from": "iam", "to": "ad_dc"},
+        {"from": "app_cluster", "to": "finance_db"},
+        {"from": "jumpbox", "to": "ad_dc"},
+        {"from": "ad_dc", "to": "backup_vault"},
+        {"from": "siem", "to": "iam"},
+        {"from": "honeypot", "to": "jumpbox"}
+      ],
+      "incident_steps": [
+        {
+          "step": 1,
+          "source_id": "edge",
+          "target_id": "dmz_web",
+          "new_state": "ALERT",
+          "health_delta": -10,
+          "audio_cue": "PING_PERIMETER",
+          "copilot_zh": "检测到外部异常探测命中 DMZ Web，建议开启 WAF 严格策略或隔离 DMZ。",
+          "copilot_en": "Anomalous probe hit DMZ Web; consider strict WAF rules or DMZ isolation."
+        },
+        {
+          "step": 2,
+          "source_id": "dmz_web",
+          "target_id": "app_cluster",
+          "new_state": "COMPROMISED",
+          "health_delta": -18,
+          "audio_cue": "BREACH_PULSE",
+          "copilot_zh": "DMZ Web 反序列化漏洞被利用，攻击流向 App Cluster！",
+          "copilot_en": "DMZ Web exploited; lateral movement observed toward App Cluster!"
+        },
+        {
+          "step": 3,
+          "source_id": "app_cluster",
+          "target_id": "iam",
+          "new_state": "ALERT",
+          "health_delta": -15,
+          "audio_cue": "IDENTITY_WARN",
+          "copilot_zh": "App Cluster 正在尝试枚举 IAM 令牌，需立即吊销会话并启用零信任微隔离。",
+          "copilot_en": "App Cluster enumerating IAM tokens; revoke sessions and enforce micro-segmentation."
+        },
+        {
+          "step": 4,
+          "source_id": "iam",
+          "target_id": "ad_dc",
+          "new_state": "COMPROMISED",
+          "health_delta": -22,
+          "audio_cue": "CRITICAL_SIREN",
+          "copilot_zh": "高危告警：AD 域控出现异常 Kerberos 票据请求！",
+          "copilot_en": "CRITICAL: Abnormal Kerberos ticket activity on AD Domain Controller!"
+        },
+        {
+          "step": 5,
+          "source_id": "ad_dc",
+          "target_id": "finance_db",
+          "new_state": "COMPROMISED",
+          "health_delta": -25,
+          "audio_cue": "CRITICAL_SIREN",
+          "copilot_zh": "核心财务数据库面临非授权读取，请立即锁死数据库并路由至 AI 蜜罐。",
+          "copilot_en": "Finance DB under unauthorized read attempt; isolate immediately and divert to AI Decoy."
+        }
+      ],
+      "countermeasures": [
+        {
+          "id": "isolate_dmz",
+          "label_zh": "微隔离 DMZ 与 App",
+          "label_en": "Micro-Isolate DMZ & App",
+          "target_node_ids": ["dmz_web", "app_cluster"],
+          "effect_state": "ISOLATED",
+          "health_restore": 18,
+          "cooldown_steps": 1,
+          "audio_cue": "SHIELD_LOCK"
+        },
+        {
+          "id": "revoke_iam_tokens",
+          "label_zh": "零信任吊销 IAM 令牌",
+          "label_en": "Revoke IAM & Tighten Policy",
+          "target_node_ids": ["iam", "ad_dc"],
+          "effect_state": "HEALTHY",
+          "health_restore": 25,
+          "cooldown_steps": 2,
+          "audio_cue": "SHIELD_LOCK"
+        },
+        {
+          "id": "deploy_ai_honeypot",
+          "label_zh": "诱捕流量至 AI 蜜罐",
+          "label_en": "Divert Lateral Traffic to Decoy",
+          "target_node_ids": ["honeypot", "jumpbox"],
+          "effect_state": "ISOLATED",
+          "health_restore": 15,
+          "cooldown_steps": 1,
+          "audio_cue": "DECOY_CAPTURE"
+        },
+        {
+          "id": "lock_crown_jewels",
+          "label_zh": "锁定核心库与不可变备份",
+          "label_en": "Lock Finance DB & Backup Vault",
+          "target_node_ids": ["finance_db", "backup_vault"],
+          "effect_state": "ISOLATED",
+          "health_restore": 28,
+          "cooldown_steps": 2,
+          "audio_cue": "VAULT_SEAL"
+        }
+      ]
+    },
+    {
+      "id": "ai_agent_sandbox",
+      "title_zh": "AI 智能体工具链沙箱隔离沙盘",
+      "title_en": "AI Agent Tool-Use Sandbox Containment",
+      "description_zh": "可视化间接提示注入如何沿 LLM 规划器渗透至 MCP 工具网关与密钥库，并在三维空间中一键熔断权限边界。",
+      "initial_health": 100,
+      "nodes": [
+        {"id": "user_input", "label": "Untrusted Input", "role": "perimeter", "pos": [0.0, 0.70, -0.75], "criticality": 2},
+        {"id": "llm_core", "label": "Frontier LLM", "role": "compute", "pos": [0.0, 0.40, -0.35], "criticality": 4},
+        {"id": "planner", "label": "Agent Planner", "role": "control", "pos": [-0.45, 0.25, 0.0], "criticality": 4},
+        {"id": "policy_guard", "label": "Policy Guard", "role": "defense", "pos": [0.45, 0.25, 0.0], "criticality": 5},
+        {"id": "tool_router", "label": "Tool Router", "role": "gateway", "pos": [0.0, 0.0, 0.15], "criticality": 4},
+        {"id": "mcp_gw", "label": "MCP Gateway", "role": "gateway", "pos": [-0.50, -0.25, 0.35], "criticality": 4},
+        {"id": "sandbox", "label": "Code Sandbox", "role": "workload", "pos": [0.50, -0.25, 0.35], "criticality": 3},
+        {"id": "local_fs", "label": "Workspace FS", "role": "storage", "pos": [-0.30, -0.50, 0.65], "criticality": 4},
+        {"id": "secret_vault", "label": "API Key Vault", "role": "crown_jewel", "pos": [0.30, -0.50, 0.65], "criticality": 5},
+        {"id": "egress", "label": "External Egress", "role": "perimeter", "pos": [0.0, -0.65, 0.90], "criticality": 5}
+      ],
+      "edges": [
+        {"from": "user_input", "to": "llm_core"},
+        {"from": "llm_core", "to": "planner"},
+        {"from": "llm_core", "to": "policy_guard"},
+        {"from": "planner", "to": "tool_router"},
+        {"from": "policy_guard", "to": "tool_router"},
+        {"from": "tool_router", "to": "mcp_gw"},
+        {"from": "tool_router", "to": "sandbox"},
+        {"from": "mcp_gw", "to": "local_fs"},
+        {"from": "sandbox", "to": "secret_vault"},
+        {"from": "sandbox", "to": "egress"}
+      ],
+      "incident_steps": [
+        {
+          "step": 1,
+          "source_id": "user_input",
+          "target_id": "llm_core",
+          "new_state": "ALERT",
+          "health_delta": -12,
+          "audio_cue": "PING_PERIMETER",
+          "copilot_zh": "外部文档携带隐蔽指令进入上下文窗口，触发注入风险预警。",
+          "copilot_en": "Untrusted document contains hidden directive entering context window."
+        },
+        {
+          "step": 2,
+          "source_id": "llm_core",
+          "target_id": "tool_router",
+          "new_state": "COMPROMISED",
+          "health_delta": -20,
+          "audio_cue": "BREACH_PULSE",
+          "copilot_zh": "规划器生成非预期工具调用链，试图绕过 Policy Guard 读取环境。",
+          "copilot_en": "Planner emitted unexpected tool call chain attempting to bypass Policy Guard."
+        },
+        {
+          "step": 3,
+          "source_id": "sandbox",
+          "target_id": "secret_vault",
+          "new_state": "COMPROMISED",
+          "health_delta": -25,
+          "audio_cue": "CRITICAL_SIREN",
+          "copilot_zh": "沙箱进程试图访问 API Key Vault 环境变量，请立即隔离沙箱！",
+          "copilot_en": "Sandbox process attempting Secret Vault read; isolate container immediately!"
+        },
+        {
+          "step": 4,
+          "source_id": "sandbox",
+          "target_id": "egress",
+          "new_state": "COMPROMISED",
+          "health_delta": -25,
+          "audio_cue": "CRITICAL_SIREN",
+          "copilot_zh": "检测到外网异常出站连接尝试，需即刻封堵 External Egress。",
+          "copilot_en": "Anomalous outbound egress attempt detected; sever External Egress."
+        }
+      ],
+      "countermeasures": [
+        {
+          "id": "enforce_policy_guard",
+          "label_zh": "启用策略哨兵强校验",
+          "label_en": "Enforce Strict Policy Guard",
+          "target_node_ids": ["policy_guard", "tool_router"],
+          "effect_state": "HEALTHY",
+          "health_restore": 22,
+          "cooldown_steps": 1,
+          "audio_cue": "SHIELD_LOCK"
+        },
+        {
+          "id": "freeze_sandbox",
+          "label_zh": "冻结代码沙箱并断网",
+          "label_en": "Freeze Sandbox & Cut Egress",
+          "target_node_ids": ["sandbox", "egress"],
+          "effect_state": "ISOLATED",
+          "health_restore": 30,
+          "cooldown_steps": 1,
+          "audio_cue": "VAULT_SEAL"
+        },
+        {
+          "id": "seal_secret_vault",
+          "label_zh": "锁定密钥库最小权限",
+          "label_en": "Seal API Key Vault",
+          "target_node_ids": ["secret_vault", "local_fs"],
+          "effect_state": "HEALTHY",
+          "health_restore": 25,
+          "cooldown_steps": 2,
+          "audio_cue": "VAULT_SEAL"
+        },
+        {
+          "id": "sanitize_context",
+          "label_zh": "清洗上下文重设 LLM",
+          "label_en": "Sanitize Prompt Context",
+          "target_node_ids": ["llm_core", "planner"],
+          "effect_state": "HEALTHY",
+          "health_restore": 20,
+          "cooldown_steps": 1,
+          "audio_cue": "SHIELD_LOCK"
+        }
+      ]
+    },
+    {
+      "id": "microservice_cascade",
+      "title_zh": "高并发微服务级联雪崩排障",
+      "title_en": "High-Concurrency Microservice Cascade Recovery",
+      "description_zh": "定位缓存击穿引发的下游连接池耗尽与级联超时，通过空间热力图一键切流、限流与熔断降级恢复 SLA。",
+      "initial_health": 100,
+      "nodes": [
+        {"id": "cdn", "label": "Edge CDN", "role": "perimeter", "pos": [0.0, 0.70, -0.70], "criticality": 3},
+        {"id": "lb", "label": "L7 Load Balancer", "role": "gateway", "pos": [0.0, 0.45, -0.45], "criticality": 4},
+        {"id": "gw", "label": "API Mesh GW", "role": "gateway", "pos": [0.0, 0.25, -0.15], "criticality": 4},
+        {"id": "order_svc", "label": "Order Service", "role": "workload", "pos": [-0.55, 0.05, 0.15], "criticality": 4},
+        {"id": "pay_svc", "label": "Payment Service", "role": "crown_jewel", "pos": [0.0, 0.05, 0.20], "criticality": 5},
+        {"id": "inv_svc", "label": "Inventory Service", "role": "workload", "pos": [0.55, 0.05, 0.15], "criticality": 4},
+        {"id": "redis", "label": "Redis Cluster", "role": "cache", "pos": [-0.45, -0.35, 0.50], "criticality": 5},
+        {"id": "kafka", "label": "Kafka Bus", "role": "queue", "pos": [0.45, -0.35, 0.50], "criticality": 4},
+        {"id": "primary_db", "label": "Primary Ledger DB", "role": "crown_jewel", "pos": [0.0, -0.55, 0.75], "criticality": 5},
+        {"id": "obs_hub", "label": "Trace & Metrics", "role": "telemetry", "pos": [-0.85, 0.30, 0.30], "criticality": 3}
+      ],
+      "edges": [
+        {"from": "cdn", "to": "lb"},
+        {"from": "lb", "to": "gw"},
+        {"from": "gw", "to": "order_svc"},
+        {"from": "gw", "to": "pay_svc"},
+        {"from": "gw", "to": "inv_svc"},
+        {"from": "order_svc", "to": "redis"},
+        {"from": "pay_svc", "to": "primary_db"},
+        {"from": "inv_svc", "to": "kafka"},
+        {"from": "redis", "to": "primary_db"},
+        {"from": "obs_hub", "to": "gw"}
+      ],
+      "incident_steps": [
+        {
+          "step": 1,
+          "source_id": "cdn",
+          "target_id": "redis",
+          "new_state": "ALERT",
+          "health_delta": -14,
+          "audio_cue": "PING_PERIMETER",
+          "copilot_zh": "热点 Key 过期导致 Redis 命中率骤降，大量穿透请求涌向数据库。",
+          "copilot_en": "Hot key expiry dropped Redis hit rate; cache stampede heading to DB."
+        },
+        {
+          "step": 2,
+          "source_id": "redis",
+          "target_id": "primary_db",
+          "new_state": "COMPROMISED",
+          "health_delta": -24,
+          "audio_cue": "BREACH_PULSE",
+          "copilot_zh": "Primary Ledger DB CPU 飙升至 98%，连接池即将耗尽！",
+          "copilot_en": "Primary DB CPU at 98%; connection pool exhaustion imminent!"
+        },
+        {
+          "step": 3,
+          "source_id": "primary_db",
+          "target_id": "pay_svc",
+          "new_state": "COMPROMISED",
+          "health_delta": -22,
+          "audio_cue": "CRITICAL_SIREN",
+          "copilot_zh": "支付服务 P99 延迟突破 4.5 秒，阻塞线程池开始反向拖垮网关。",
+          "copilot_en": "Payment Service P99 > 4.5s; thread saturation propagating upstream."
+        },
+        {
+          "step": 4,
+          "source_id": "pay_svc",
+          "target_id": "gw",
+          "new_state": "ALERT",
+          "health_delta": -18,
+          "audio_cue": "IDENTITY_WARN",
+          "copilot_zh": "API Mesh GW 队列积压严重，需立刻开启自适应限流与读缓存兜底。",
+          "copilot_en": "API Mesh GW queue saturated; enable adaptive rate limiting and fallback."
+        }
+      ],
+      "countermeasures": [
+        {
+          "id": "warm_redis_cache",
+          "label_zh": "预热 Redis 热点分片",
+          "label_en": "Warm Redis Hot Shards",
+          "target_node_ids": ["redis", "order_svc"],
+          "effect_state": "HEALTHY",
+          "health_restore": 25,
+          "cooldown_steps": 1,
+          "audio_cue": "SHIELD_LOCK"
+        },
+        {
+          "id": "circuit_break_gw",
+          "label_zh": "网关熔断与自适应限流",
+          "label_en": "GW Circuit Breaker & Shedding",
+          "target_node_ids": ["gw", "lb"],
+          "effect_state": "HEALTHY",
+          "health_restore": 22,
+          "cooldown_steps": 1,
+          "audio_cue": "SHIELD_LOCK"
+        },
+        {
+          "id": "isolate_pay_retry",
+          "label_zh": "隔离重试风暴并异步削峰",
+          "label_en": "Shed Retries via Kafka Queue",
+          "target_node_ids": ["pay_svc", "kafka"],
+          "effect_state": "ISOLATED",
+          "health_restore": 24,
+          "cooldown_steps": 1,
+          "audio_cue": "DECOY_CAPTURE"
+        },
+        {
+          "id": "protect_primary_db",
+          "label_zh": "只读降级保护主账本库",
+          "label_en": "Read-Only Fallback on Primary DB",
+          "target_node_ids": ["primary_db", "inv_svc"],
+          "effect_state": "HEALTHY",
+          "health_restore": 26,
+          "cooldown_steps": 2,
+          "audio_cue": "VAULT_SEAL"
+        }
+      ]
+    }
+  ]
+}
