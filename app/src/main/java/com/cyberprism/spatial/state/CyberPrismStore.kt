@@ -19,6 +19,7 @@ data class CyberPrismUiState(
     val zoomScale: Float = 1.0f,
     val autoPlay: Boolean = false,
     val showLabels: Boolean = true,
+    val animPhase: Float = 0f,
 )
 
 /**
@@ -136,5 +137,11 @@ object CyberPrismStore {
             pitchRadians = 0.06f,
             zoomScale = 1.0f,
         )
+    }
+
+    @Synchronized
+    fun advanceAnimation(delta: Float) {
+        val nextPhase = (_uiState.value.animPhase + delta) % 1000f
+        _uiState.value = _uiState.value.copy(animPhase = nextPhase)
     }
 }

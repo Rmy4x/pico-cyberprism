@@ -67,6 +67,13 @@ fun HomeVolume() {
         }
     }
 
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(33L)
+            CyberPrismStore.advanceAnimation(0.025f)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             sceneController.dispose()

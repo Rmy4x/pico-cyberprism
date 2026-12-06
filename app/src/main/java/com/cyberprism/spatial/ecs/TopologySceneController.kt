@@ -5,6 +5,7 @@ import com.cyberprism.spatial.engine.TopologyEdge
 import com.cyberprism.spatial.engine.TopologyNode
 import com.cyberprism.spatial.state.CyberPrismUiState
 import com.pico.spatial.core.ecs.CollisionComponent
+import com.pico.spatial.core.ecs.DirectionalLightComponent
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.HoverEffectComponent
 import com.pico.spatial.core.ecs.InteractableComponent
@@ -24,6 +25,7 @@ import com.pico.spatial.core.math.Vector3
 import com.pico.spatial.core.container.SpatialViewEntityManager
 import kotlin.math.PI
 import kotlin.math.acos
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -34,6 +36,13 @@ class TopologySceneController {
         private const val SCENE_SCALE = 0.28f
     }
 
+    private data class PulsePacket(
+        val edge: TopologyEdge,
+        val fromPos: Vector3,
+        val toPos: Vector3,
+        val entity: ModelEntity,
+    )
+
     private var rootEntity: Entity? = null
     private var builtScenarioId: String? = null
     private var selectionHalo: ModelEntity? = null
@@ -43,6 +52,13 @@ class TopologySceneController {
     private val nodeBasePositions = mutableMapOf<String, Vector3>()
     private val shieldEntities = mutableMapOf<String, ModelEntity>()
     private val edgeEntities = mutableListOf<Pair<TopologyEdge, ModelEntity>>()
+    private val pulsePackets = mutableListOf<PulsePacket>()
+
+    private val matPulseOrb by lazy {
+        UnlitMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(1.0f, 0.36f, 0.22f, 1.0f))
+        }
+    }
 
     private val physicsMat by lazy { PhysicsMaterialResource() }
 
@@ -124,24 +140,56 @@ class TopologySceneController {
         for (node in snapshot.nodes) {
             nodeEntities[node.id]?.let { entity ->
                 setEntityMaterial(entity, materialForState(node.state))
+                val pulseScale = when (node.state) {
+                    NodeState.COMPROMISED -> 1.0f + 0.14f * sin(state.animPhase * 6.283f)
+                    NodeState.ALERT -> 1.0f + 0.07f * sin(state.animPhase * 4.2f)
+                    else -> 1.0f
+                }
+                transformOf(entity).setScaleVector(Vector3(pulseScale, pulseScale, pulseScale))
             }
             shieldEntities[node.id]?.let { ring ->
-                ring.enabled = (node.state == NodeState.ISOLATED)
+                val active = (node.state == NodeState.ISOLATED)
+                ring.enabled = active
+                if (active) {
+                    transformOf(ring).setQuaternion(
+                        Quat(Vector3(0f, 1f, 0f), state.animPhase * 1.4f)
+                    )
+                }
             }
         }
 
+        val activeEdgeSet = snapshot.edges
+            .filter { it.activeThreat }
+            .map { it.from to it.to }
+            .toSet()
+
         for ((edge, edgeEntity) in edgeEntities) {
-            val isThreat = snapshot.edges.any {
-                it.from == edge.from && it.to == edge.to && it.activeThreat
-            }
+            val isThreat = (edge.from to edge.to) in activeEdgeSet
             setEntityMaterial(edgeEntity, if (isThreat) matEdgeThreat else matEdgeNormal)
+        }
+
+        pulsePackets.forEachIndexed { idx, pkt ->
+            val isThreat = (pkt.edge.from to pkt.edge.to) in activeEdgeSet
+            pkt.entity.enabled = isThreat
+            if (isThreat) {
+                val t = (state.animPhase * 1.15f + idx * 0.29f) % 1.0f
+                val px = pkt.fromPos.x + (pkt.toPos.x - pkt.fromPos.x) * t
+                val py = pkt.fromPos.y + (pkt.toPos.y - pkt.fromPos.y) * t
+                val pz = pkt.fromPos.z + (pkt.toPos.z - pkt.fromPos.z) * t
+                transformOf(pkt.entity).setPosition(Vector3(px, py, pz))
+            }
         }
 
         val selectedPos = snapshot.selectedNodeId?.let { nodeBasePositions[it] }
         selectionHalo?.let { halo ->
             if (selectedPos != null) {
                 halo.enabled = true
-                transformOf(halo).setPosition(selectedPos)
+                transformOf(halo).apply {
+                    setPosition(selectedPos)
+                    val tilt = Quat(Vector3(1f, 0f, 0f), (PI / 2.0).toFloat() + 0.25f * sin(state.animPhase * 2.5f))
+                    val spin = Quat(Vector3(0f, 1f, 0f), state.animPhase * 1.8f)
+                    setQuaternion((spin * tilt).normalize())
+                }
             } else {
                 halo.enabled = false
             }
@@ -183,6 +231,7 @@ class TopologySceneController {
         nodeBasePositions.clear()
         shieldEntities.clear()
         edgeEntities.clear()
+        pulsePackets.clear()
     }
 
     private fun rebuildScene(
@@ -197,6 +246,7 @@ class TopologySceneController {
         nodeBasePositions.clear()
         shieldEntities.clear()
         edgeEntities.clear()
+        pulsePackets.clear()
 
         val root = Entity().apply {
             setName("cyberprism_root")
@@ -205,6 +255,20 @@ class TopologySceneController {
         content.addEntity(root)
         rootEntity = root
         builtScenarioId = scenarioId
+
+        // Studio key light illuminating PBR nodes & crown-jewel cubes
+        val keyLight = Entity().apply {
+            setName("cyberprism_key_light")
+            components.set(
+                TransformComponent().apply {
+                    setQuaternion(
+                        (Quat(Vector3(1f, 0f, 0f), -0.65f) * Quat(Vector3(0f, 1f, 0f), 0.45f)).normalize()
+                    )
+                }
+            )
+            components.set(DirectionalLightComponent(Color4(0.92f, 0.97f, 1.0f, 1.0f), 1.6f))
+        }
+        root.addChild(keyLight)
 
         // Subtle holographic pedestal ring anchoring the spatial topology volume on the XZ plane.
         val pedestal = ModelEntity(
@@ -297,6 +361,17 @@ class TopologySceneController {
             }
             root.addChild(edgeEntity)
             edgeEntities += (edge to edgeEntity)
+
+            val pulseOrb = ModelEntity(
+                MeshResource.createSphere(radius = 0.011f),
+                matPulseOrb,
+            ).apply {
+                setName("pulse:${edge.from}->${edge.to}")
+                enabled = edge.activeThreat
+                transformOf(this).setPosition(a)
+            }
+            root.addChild(pulseOrb)
+            pulsePackets += PulsePacket(edge = edge, fromPos = a, toPos = b, entity = pulseOrb)
         }
 
         val halo = ModelEntity(

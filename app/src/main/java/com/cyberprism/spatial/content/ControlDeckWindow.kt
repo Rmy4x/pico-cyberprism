@@ -100,6 +100,111 @@ fun ControlDeckWindow() {
             }
         }
 
+        // Visual Health Meter Bar & Step Timeline
+        val currentHealth = snapshot?.healthScore ?: 100
+        val meterColor = when {
+            currentHealth >= 75 -> Color(0xFF1EE3CF)
+            currentHealth >= 45 -> Color(0xFFFFB020)
+            else -> Color(0xFFFF3B5C)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xFF17253B)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth((currentHealth / 100f).coerceIn(0.03f, 1f))
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(meterColor),
+                )
+            }
+            if (snapshot != null && snapshot.totalSteps > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (stepNum in 1..snapshot.totalSteps) {
+                        val reached = stepNum <= snapshot.currentStep
+                        val active = stepNum == snapshot.currentStep
+                        val pillCol = when {
+                            active -> Color(0xFFFF3B5C)
+                            reached -> Color(0xFFFFB020)
+                            else -> Color(0xFF1E293B)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(pillCol.copy(alpha = if (reached) 0.25f else 0.7f))
+                                .border(
+                                    1.dp,
+                                    if (active) Color(0xFFFF3B5C) else Color(0xFF283752),
+                                    RoundedCornerShape(6.dp),
+                                )
+                                .padding(vertical = 3.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "S$stepNum",
+                                color = if (reached) Color.White else Color(0xFF64748B),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Defense After-Action Report Card when scenario completes
+        val report = snapshot?.defenseReport
+        if (report != null) {
+            val gradeColor = when (report.grade) {
+                "S" -> Color(0xFF1EE3CF)
+                "A" -> Color(0xFF38BDF8)
+                "B" -> Color(0xFFFFB020)
+                else -> Color(0xFFFF3B5C)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(gradeColor.copy(alpha = 0.12f))
+                    .border(1.5.dp, gradeColor.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "演练结案战报 · 评级 ${report.grade}",
+                        color = gradeColor,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "拦截 ${report.threatsMitigated} 次",
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    text = report.summaryZh,
+                    color = Color(0xFFF1F5F9),
+                    fontSize = 12.sp,
+                )
+            }
+        }
+
         // Scenario selector
         Text(
             text = "实战推演剧本 (${uiState.scenarios.size})",

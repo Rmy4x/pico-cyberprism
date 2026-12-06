@@ -79,6 +79,16 @@ data class ScenarioSpec(
     val countermeasures: List<Countermeasure>,
 )
 
+data class DefenseReport(
+    val grade: String,
+    val finalHealth: Int,
+    val compromisedCount: Int,
+    val isolatedCount: Int,
+    val threatsMitigated: Int,
+    val summaryZh: String,
+    val summaryEn: String,
+)
+
 data class SimulationSnapshot(
     val scenarioId: String,
     val currentStep: Int,
@@ -90,6 +100,8 @@ data class SimulationSnapshot(
     val cooldowns: Map<String, Int>,
     val lastAudioCue: SpatialAudioCue?,
     val insights: List<CopilotInsight>,
+    val defenseReport: DefenseReport? = null,
+    val recommendedCountermeasure: Countermeasure? = null,
 )
 
 class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
@@ -103,6 +115,7 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
     private val cooldowns: MutableMap<String, Int> = mutableMapOf()
     private val insights: MutableList<CopilotInsight> = mutableListOf()
     private var lastAudioCue: SpatialAudioCue? = null
+    private var threatsMitigated: Int = 0
 
     init {
         reset()
@@ -130,6 +143,7 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
         cooldowns.clear()
         insights.clear()
         lastAudioCue = null
+        threatsMitigated = 0
         insights += CopilotInsight(
             step = 0,
             severity = "INFO",
@@ -160,6 +174,8 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             nodeStates[stepSpec.targetId] = stepSpec.newState
             activeThreatEdges += (stepSpec.sourceId to stepSpec.targetId)
             healthScore = (healthScore + stepSpec.healthDelta).coerceIn(0, 100)
+        } else {
+            threatsMitigated += 1
         }
 
         val targetPos = activeScenario.nodes.firstOrNull { it.id == stepSpec.targetId }?.pos
@@ -189,7 +205,11 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             if (nodeStates.containsKey(nid)) {
                 nodeStates[nid] = cm.effectState
             }
+            val before = activeThreatEdges.size
             activeThreatEdges.removeIf { it.first == nid || it.second == nid }
+            if (activeThreatEdges.size < before) {
+                threatsMitigated += (before - activeThreatEdges.size)
+            }
         }
         healthScore = (healthScore + cm.healthRestore).coerceIn(0, 100)
         cooldowns[cm.id] = cm.cooldownSteps
@@ -216,7 +236,9 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
         val next = if (current == NodeState.ISOLATED) NodeState.HEALTHY else NodeState.ISOLATED
         nodeStates[targetId] = next
         if (next == NodeState.ISOLATED) {
+            val before = activeThreatEdges.size
             activeThreatEdges.removeIf { it.first == targetId || it.second == targetId }
+            threatsMitigated += (before - activeThreatEdges.size).coerceAtLeast(1)
             healthScore = (healthScore + 6).coerceIn(0, 100)
             insights += CopilotInsight(
                 step = currentStep,
@@ -259,7 +281,56 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             cooldowns = cooldowns.toMap(),
             lastAudioCue = lastAudioCue,
             insights = insights.toList(),
+            defenseReport = computeDefenseReport(updatedNodes),
+            recommendedCountermeasure = recommendedCountermeasureFor(updatedNodes),
         )
+    }
+
+    private fun computeDefenseReport(updatedNodes: List<TopologyNode>): DefenseReport? {
+        if (currentStep < activeScenario.incidentSteps.size || activeScenario.incidentSteps.isEmpty()) {
+            return null
+        }
+        val compromised = updatedNodes.count { it.state == NodeState.COMPROMISED }
+        val isolated = updatedNodes.count { it.state == NodeState.ISOLATED }
+        val grade = when {
+            healthScore >= 85 && compromised == 0 -> "S"
+            healthScore >= 70 -> "A"
+            healthScore >= 45 -> "B"
+            else -> "C"
+        }
+        val summaryZh = when (grade) {
+            "S" -> "完美零信任防线！全部关键资产零失陷，成功拦截 $threatsMitigated 次横向渗透。"
+            "A" -> "防线稳固！快速止损并将健康度保持在 $healthScore%。"
+            "B" -> "核心资产基本保全，建议更早启用微隔离与诱饵蜜罐。"
+            else -> "防线被多点突破，请优先隔离关键身份与数据库节点后重演。"
+        }
+        val summaryEn = "Grade $grade · Final Health $healthScore% · Compromised $compromised · Mitigated $threatsMitigated"
+        return DefenseReport(
+            grade = grade,
+            finalHealth = healthScore,
+            compromisedCount = compromised,
+            isolatedCount = isolated,
+            threatsMitigated = threatsMitigated,
+            summaryZh = summaryZh,
+            summaryEn = summaryEn,
+        )
+    }
+
+    private fun recommendedCountermeasureFor(updatedNodes: List<TopologyNode>): Countermeasure? {
+        val readyList = activeScenario.countermeasures.filter { (cooldowns[it.id] ?: 0) <= 0 }
+        if (readyList.isEmpty()) return null
+        val selected = selectedNodeId
+        if (selected != null) {
+            readyList.firstOrNull { selected in it.targetNodeIds }?.let { return it }
+        }
+        val atRiskIds = updatedNodes
+            .filter { it.state == NodeState.COMPROMISED || it.state == NodeState.ALERT }
+            .map { it.id }
+            .toSet()
+        if (atRiskIds.isNotEmpty()) {
+            readyList.firstOrNull { cm -> cm.targetNodeIds.any { it in atRiskIds } }?.let { return it }
+        }
+        return null
     }
 }
 

@@ -97,6 +97,45 @@ fun CopilotPanelWindow() {
             }
         }
 
+        // AI Copilot Recommended Countermeasure Card
+        val rec = snapshot?.recommendedCountermeasure
+        if (rec != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF17223B))
+                    .border(1.dp, Color(0xFFA855F7).copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "AI 建议优先处置 · ${rec.labelZh}",
+                    color = Color(0xFFD8B4FE),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "目标节点: ${rec.targetNodeIds.joinToString(", ")} · 恢复健康度 +${rec.healthRestore}%",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 11.sp,
+                )
+                Button(
+                    onClick = {
+                        audio.playSystem(SpatialSoundEffect.StateSuccess)
+                        CyberPrismStore.applyCountermeasure(rec.id)
+                    },
+                    size = ButtonDefaults.Small,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF7E22CE),
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text("⚡ 一键执行推荐防御", fontSize = 12.sp)
+                }
+            }
+        }
+
         // Spatial Audio Telemetry Card
         val audioCue = snapshot?.lastAudioCue
         Column(

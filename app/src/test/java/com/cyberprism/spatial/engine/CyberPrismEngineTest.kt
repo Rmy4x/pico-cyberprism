@@ -75,4 +75,20 @@ class CyberPrismEngineTest {
         assertEquals(0, resetSnap.currentStep)
         assertTrue(resetSnap.cooldowns.isEmpty())
     }
+
+    @Test
+    fun defenseReportGradesScenarioOutcomeAccurately() {
+        val engine = CyberPrismEngine(fixtureScenarios())
+        engine.selectNode("web")
+        engine.isolateOrRestoreSelected()
+        engine.selectNode("db")
+        engine.isolateOrRestoreSelected()
+        engine.stepForward()
+        val finalSnap = engine.stepForward()
+
+        val report = finalSnap.defenseReport
+        assertEquals("S", report?.grade)
+        assertEquals(0, report?.compromisedCount)
+        assertTrue((report?.threatsMitigated ?: 0) >= 2)
+    }
 }
