@@ -334,7 +334,7 @@
       "id": "ai_agent_sandbox",
       "title_zh": "AI 智能体防“洗脑”",
       "title_en": "AI Agent Tool-Use Sandbox Containment",
-      "description_zh": "可视化间接提示注入如何沿 LLM 规划器渗透至 MCP 工具网关与密钥库，并在三维空间中一键熔断权限边界。",
+      "description_zh": "黑客不攻击服务器，而是在网页里藏一句“悄悄话”，想把你的 AI 助手带偏、偷走密钥。识破它的每一步，别让 AI 被洗脑！",
       "initial_health": 100,
       "nodes": [
         {
@@ -644,7 +644,7 @@
       "id": "enterprise_zero_trust",
       "title_zh": "公司内网攻防战",
       "title_en": "Enterprise Zero-Trust Lateral Movement Defense",
-      "description_zh": "模拟外部渗透突破 DMZ 并试图横向移动至核心财务库与 AD 域控，通过空间隔离盾与诱饵蜜罐实现零信任拦截。",
+      "description_zh": "黑客从公司官网的一个小漏洞钻进来，一台一台“跳”向财务数据库。切断他的下一跳，守住公司的“总钥匙”！",
       "initial_health": 100,
       "nodes": [
         {
@@ -1006,7 +1006,7 @@
       "id": "microservice_cascade",
       "title_zh": "守护双十一零点",
       "title_en": "High-Concurrency Microservice Cascade Recovery",
-      "description_zh": "定位缓存击穿引发的下游连接池耗尽与级联超时，通过空间热力图一键切流、限流与熔断降级恢复 SLA。",
+      "description_zh": "双十一零点，一个缓存失效就可能让整个网站像多米诺骨牌一样倒下。抢在雪崩之前限流、熔断，保住下单和支付！",
       "initial_health": 100,
       "nodes": [
         {
