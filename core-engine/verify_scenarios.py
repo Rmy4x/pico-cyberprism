@@ -152,8 +152,11 @@ def _simulate_autopilot(sc: dict) -> tuple[int, int, int]:
 def verify_scenarios() -> None:
     assert SCENARIOS_PATH.exists(), f"Missing {SCENARIOS_PATH}"
     data = json.loads(SCENARIOS_PATH.read_text(encoding="utf-8"))
+    assert data.get("schema_version") == 3, f"Expected schema_version 3, got {data.get('schema_version')}"
     scenarios = data.get("scenarios") or []
-    assert len(scenarios) == 3, f"Expected 3 scenarios, found {len(scenarios)}"
+    assert len(scenarios) == 4, f"Expected 4 scenarios, found {len(scenarios)}"
+    levels = [int(sc.get("level", -1)) for sc in scenarios]
+    assert sorted(levels) == [1, 2, 3, 4], f"Expected unique levels [1, 2, 3, 4], got {levels}"
 
     for sc in scenarios:
         sid = sc["id"]
@@ -167,6 +170,7 @@ def verify_scenarios() -> None:
             pos = n["pos"]
             assert len(pos) == 3
             assert all(-1.5 <= float(v) <= 1.5 for v in pos), f"{sid}/{n['id']}: out-of-bounds pos {pos}"
+            assert str(n.get("desc_zh", "")).strip(), f"{sid}/{n['id']}: missing desc_zh"
 
         for edge in sc["edges"]:
             assert edge["from"] in node_set and edge["to"] in node_set, f"{sid}: invalid edge {edge}"
@@ -175,10 +179,21 @@ def verify_scenarios() -> None:
             assert step["source_id"] in node_set and step["target_id"] in node_set, f"{sid}: invalid step {step}"
             assert step["new_state"] in {"ALERT", "COMPROMISED", "ISOLATED", "HEALTHY"}
             assert step["copilot_zh"] and step["copilot_en"]
+            assert str(step.get("plain_zh", "")).strip(), f"{sid}/step {step['step']}: missing plain_zh"
+            assert str(step.get("tip_zh", "")).strip(), f"{sid}/step {step['step']}: missing tip_zh"
 
         for cm in sc["countermeasures"]:
             assert all(nid in node_set for nid in cm["target_node_ids"]), f"{sid}: invalid cm target {cm}"
             assert cm["effect_state"] in {"HEALTHY", "ISOLATED"}
+            assert str(cm.get("plain_zh", "")).strip(), f"{sid}/{cm['id']}: missing plain_zh"
+
+        quiz = sc.get("quiz") or {}
+        options = quiz.get("options_zh") or []
+        ans_idx = quiz.get("answer_index", -1)
+        assert str(quiz.get("question_zh", "")).strip(), f"{sid}: missing quiz.question_zh"
+        assert str(quiz.get("explain_zh", "")).strip(), f"{sid}: missing quiz.explain_zh"
+        assert len(options) == 3, f"{sid}: expected 3 quiz options, got {len(options)}"
+        assert isinstance(ans_idx, int) and 0 <= ans_idx < len(options), f"{sid}: invalid quiz.answer_index {ans_idx}"
 
         unmanaged_health = _simulate_scenario(sc, "none")
         defended_health = _simulate_scenario(sc, "countermeasures")
@@ -189,7 +204,7 @@ def verify_scenarios() -> None:
         demo_health, demo_compromised, demo_actions = _simulate_autopilot(sc)
         assert demo_health >= 85 and demo_compromised == 0, f"{sid}: roadshow autopilot misses S ({demo_health}%)"
         print(
-            f"[PASS] Scenario '{sid}': {len(nodes)} nodes, {len(sc['edges'])} edges | "
+            f"[PASS] Scenario '{sid}' (L{sc['level']}): {len(nodes)} nodes, {len(sc['edges'])} edges | "
             f"unmanaged={unmanaged_health}% vs countermeasures={defended_health}% vs shields={shielded_health}% | "
             f"roadshow S in {demo_actions} actions"
         )

@@ -25,6 +25,7 @@ data class TopologyNode(
     val criticality: Int,
     val state: NodeState = NodeState.HEALTHY,
     val servicePort: String = "",
+    val descZh: String = "",
 )
 
 data class TopologyEdge(
@@ -44,6 +45,8 @@ data class IncidentStep(
     val copilotEn: String,
     val mitreId: String = "",
     val forensicLog: String = "",
+    val plainZh: String = "",
+    val tipZh: String = "",
 )
 
 data class Countermeasure(
@@ -55,6 +58,24 @@ data class Countermeasure(
     val healthRestore: Int,
     val cooldownSteps: Int,
     val audioCue: String,
+    val plainZh: String = "",
+)
+
+data class QuizSpec(
+    val questionZh: String,
+    val optionsZh: List<String>,
+    val answerIndex: Int,
+    val explainZh: String,
+)
+
+data class StepOutcome(
+    val step: Int,
+    val sourceId: String,
+    val targetId: String,
+    val landed: Boolean,
+    val blockedAtId: String?,
+    val plainZh: String,
+    val tipZh: String,
 )
 
 data class SpatialAudioCue(
@@ -72,6 +93,8 @@ data class CopilotInsight(
     val messageEn: String,
     val mitreId: String = "",
     val forensicLog: String = "",
+    val plainZh: String = "",
+    val tipZh: String = "",
 )
 
 data class ScenarioSpec(
@@ -85,6 +108,10 @@ data class ScenarioSpec(
     val incidentSteps: List<IncidentStep>,
     val countermeasures: List<Countermeasure>,
     val shieldBudget: Int = DEFAULT_SHIELD_BUDGET,
+    val level: Int = 99,
+    val difficultyZh: String = "",
+    val introZh: String = "",
+    val quiz: QuizSpec? = null,
 )
 
 const val DEFAULT_SHIELD_BUDGET = 3
@@ -99,6 +126,12 @@ data class DefenseReport(
     val summaryEn: String,
     val proactiveInterceptions: Int = 0,
 )
+
+fun starsFor(report: DefenseReport): Int = when (report.grade) {
+    "S" -> 3
+    "A" -> 2
+    else -> 1
+}
 
 data class SimulationSnapshot(
     val scenarioId: String,
@@ -117,6 +150,7 @@ data class SimulationSnapshot(
     val proactiveInterceptions: Int = 0,
     val shieldBudget: Int = DEFAULT_SHIELD_BUDGET,
     val activeShields: Int = 0,
+    val stepOutcomes: List<StepOutcome> = emptyList(),
 )
 
 class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
@@ -129,6 +163,7 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
     private val activeThreatEdges: MutableSet<Pair<String, String>> = mutableSetOf()
     private val cooldowns: MutableMap<String, Int> = mutableMapOf()
     private val insights: MutableList<CopilotInsight> = mutableListOf()
+    private val stepOutcomes: MutableList<StepOutcome> = mutableListOf()
     private var lastAudioCue: SpatialAudioCue? = null
     private var threatsMitigated: Int = 0
     private var proactiveInterceptions: Int = 0
@@ -140,7 +175,7 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
         reset()
     }
 
-    fun listScenarios(): List<ScenarioSpec> = scenarios
+    fun listScenarios(): List<ScenarioSpec> = scenarios.sortedBy { it.level }
 
     fun getActiveScenario(): ScenarioSpec = activeScenario
 
@@ -161,16 +196,21 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
         activeThreatEdges.clear()
         cooldowns.clear()
         insights.clear()
+        stepOutcomes.clear()
         lastAudioCue = null
         threatsMitigated = 0
         proactiveInterceptions = 0
         manualShields.clear()
         preIsolationStates.clear()
+        val readyPlain = activeScenario.introZh.ifBlank {
+            "已加载场景「${activeScenario.titleZh}」，等待推演。"
+        }
         insights += CopilotInsight(
             step = 0,
             severity = "INFO",
             messageZh = "已加载场景「${activeScenario.titleZh}」，等待推演。",
             messageEn = "Loaded scenario '${activeScenario.titleEn}'. Ready.",
+            plainZh = readyPlain,
         )
         return snapshot()
     }
@@ -217,12 +257,24 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
                 messageEn = stepSpec.copilotEn,
                 mitreId = stepSpec.mitreId,
                 forensicLog = stepSpec.forensicLog,
+                plainZh = stepSpec.plainZh,
+                tipZh = stepSpec.tipZh,
+            )
+            stepOutcomes += StepOutcome(
+                step = currentStep,
+                sourceId = stepSpec.sourceId,
+                targetId = stepSpec.targetId,
+                landed = true,
+                blockedAtId = null,
+                plainZh = stepSpec.plainZh.ifBlank { stepSpec.copilotZh },
+                tipZh = stepSpec.tipZh,
             )
         } else {
             threatsMitigated += 1
             proactiveInterceptions += 1
             val mitreSuffix = if (stepSpec.mitreId.isNotBlank()) " (${stepSpec.mitreId})" else ""
             val blockedAtSource = blockedAtId != stepSpec.targetId
+            val targetLabel = activeScenario.nodes.firstOrNull { it.id == stepSpec.targetId }?.label ?: stepSpec.targetId
             lastAudioCue = SpatialAudioCue(
                 cueType = "SHIELD_LOCK",
                 emitterPos = activeScenario.nodes.firstOrNull { it.id == blockedAtId }?.pos ?: targetPos,
@@ -245,6 +297,17 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
                 },
                 mitreId = stepSpec.mitreId,
                 forensicLog = "BLOCKED ${stepSpec.sourceId} -> ${stepSpec.targetId} by ZERO_TRUST_SHIELD@$blockedAtId",
+                plainZh = "拦住了！[$targetLabel] 的隔离盾挡下了这一步。",
+                tipZh = stepSpec.tipZh,
+            )
+            stepOutcomes += StepOutcome(
+                step = currentStep,
+                sourceId = stepSpec.sourceId,
+                targetId = stepSpec.targetId,
+                landed = false,
+                blockedAtId = blockedAtId,
+                plainZh = stepSpec.plainZh.ifBlank { stepSpec.copilotZh },
+                tipZh = stepSpec.tipZh,
             )
         }
         return snapshot()
@@ -414,6 +477,7 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             proactiveInterceptions = proactiveInterceptions,
             shieldBudget = activeScenario.shieldBudget,
             activeShields = manualShields.size,
+            stepOutcomes = stepOutcomes.toList(),
         )
     }
 
@@ -490,9 +554,29 @@ object ScenarioLoader {
                 incidentSteps = parseSteps(s.getJSONArray("incident_steps")),
                 countermeasures = parseCountermeasures(s.getJSONArray("countermeasures")),
                 shieldBudget = s.optInt("shield_budget", DEFAULT_SHIELD_BUDGET),
+                level = s.optInt("level", 99),
+                difficultyZh = s.optString("difficulty_zh", ""),
+                introZh = s.optString("intro_zh", ""),
+                quiz = parseQuiz(s.optJSONObject("quiz")),
             )
         }
         return result
+    }
+
+    private fun parseQuiz(obj: JSONObject?): QuizSpec? {
+        if (obj == null) return null
+        val optsArr = obj.optJSONArray("options_zh") ?: return null
+        val options = buildList {
+            for (i in 0 until optsArr.length()) {
+                add(optsArr.getString(i))
+            }
+        }
+        return QuizSpec(
+            questionZh = obj.optString("question_zh", ""),
+            optionsZh = options,
+            answerIndex = obj.optInt("answer_index", 0),
+            explainZh = obj.optString("explain_zh", ""),
+        )
     }
 
     private fun parseNodes(arr: JSONArray): List<TopologyNode> = buildList {
@@ -511,6 +595,7 @@ object ScenarioLoader {
                     ),
                     criticality = o.getInt("criticality"),
                     servicePort = o.optString("service_port", ""),
+                    descZh = o.optString("desc_zh", ""),
                 )
             )
         }
@@ -538,6 +623,8 @@ object ScenarioLoader {
                     copilotEn = o.getString("copilot_en"),
                     mitreId = o.optString("mitre_id", ""),
                     forensicLog = o.optString("forensic_log", ""),
+                    plainZh = o.optString("plain_zh", ""),
+                    tipZh = o.optString("tip_zh", ""),
                 )
             )
         }
@@ -562,6 +649,7 @@ object ScenarioLoader {
                     healthRestore = o.getInt("health_restore"),
                     cooldownSteps = o.getInt("cooldown_steps"),
                     audioCue = o.getString("audio_cue"),
+                    plainZh = o.optString("plain_zh", ""),
                 )
             )
         }

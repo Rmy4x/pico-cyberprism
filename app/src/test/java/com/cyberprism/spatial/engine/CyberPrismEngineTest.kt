@@ -230,7 +230,58 @@ class CyberPrismEngineTest {
     }
 
     @Test
-    fun realScenariosAssetContainsAllThreeScenariosAndMitreTelemetry() {
+    fun stepOutcomesRecordLandedAndBlockedSteps() {
+        val engine = CyberPrismEngine(fixtureScenarios())
+        val step1 = engine.stepForward()
+        assertEquals(1, step1.stepOutcomes.size)
+        assertTrue(step1.stepOutcomes[0].landed)
+        assertNull(step1.stepOutcomes[0].blockedAtId)
+        assertEquals("web", step1.stepOutcomes[0].targetId)
+
+        engine.isolateNode("db")
+        val step2 = engine.stepForward()
+        assertEquals(2, step2.stepOutcomes.size)
+        assertFalse(step2.stepOutcomes[1].landed)
+        assertEquals("db", step2.stepOutcomes[1].blockedAtId)
+
+        val reset = engine.reset()
+        assertTrue(reset.stepOutcomes.isEmpty())
+    }
+
+    @Test
+    fun starsForMapsGrades() {
+        assertEquals(3, starsFor(DefenseReport("S", 95, 0, 1, 2, "s", "s")))
+        assertEquals(2, starsFor(DefenseReport("A", 75, 1, 1, 1, "a", "a")))
+        assertEquals(1, starsFor(DefenseReport("B", 50, 1, 0, 1, "b", "b")))
+        assertEquals(1, starsFor(DefenseReport("C", 20, 2, 0, 0, "c", "c")))
+    }
+
+    @Test
+    fun listScenariosSortedByLevel() {
+        val base = fixtureScenarios().first()
+        val sLevel2 = base.copy(id = "late", level = 2)
+        val sLevel1 = base.copy(id = "early", level = 1)
+        val engine = CyberPrismEngine(listOf(sLevel2, sLevel1))
+        assertEquals(listOf("early", "late"), engine.listScenarios().map { it.id })
+    }
+
+    @Test
+    fun insightsCarryPlainAndTip() {
+        val base = fixtureScenarios().first()
+        val enriched = base.copy(
+            incidentSteps = base.incidentSteps.map { step ->
+                step.copy(plainZh = "大白话第${step.step}步", tipZh = "小贴士第${step.step}步")
+            }
+        )
+        val engine = CyberPrismEngine(listOf(enriched))
+        val snap = engine.stepForward()
+        val last = snap.insights.last()
+        assertEquals("大白话第1步", last.plainZh)
+        assertEquals("小贴士第1步", last.tipZh)
+    }
+
+    @Test
+    fun realScenariosAssetIsCompleteForAllLevels() {
         val candidates = listOf(
             File("src/main/assets/scenarios.json"),
             File("app/src/main/assets/scenarios.json"),
@@ -239,15 +290,20 @@ class CyberPrismEngineTest {
         assertNotNull("scenarios.json asset should exist relative to test cwd", assetFile)
         val raw = assetFile!!.readText(Charsets.UTF_8)
 
-        assertTrue(raw.contains("\"schema_version\": 2"))
-        listOf("enterprise_zero_trust", "ai_agent_sandbox", "microservice_cascade").forEach { id ->
+        assertTrue(raw.contains("\"schema_version\": 3"))
+        listOf(
+            "home_network_defense",
+            "ai_agent_sandbox",
+            "enterprise_zero_trust",
+            "microservice_cascade",
+        ).forEach { id ->
             assertTrue("Missing scenario $id", raw.contains("\"$id\""))
         }
-        val servicePortCount = Regex("\"service_port\"\\s*:\\s*\"[^\"]+\"").findAll(raw).count()
-        val mitreCount = Regex("\"mitre_id\"\\s*:\\s*\"[^\"]+\"").findAll(raw).count()
-        val forensicCount = Regex("\"forensic_log\"\\s*:\\s*\"[^\"]+\"").findAll(raw).count()
-        assertEquals(32, servicePortCount)
-        assertEquals(13, mitreCount)
-        assertEquals(13, forensicCount)
+        val tipCount = Regex("\"tip_zh\"\\s*:\\s*\"[^\"]+\"").findAll(raw).count()
+        val plainCount = Regex("\"plain_zh\"\\s*:\\s*\"[^\"]+\"").findAll(raw).count()
+        val quizCount = Regex("\"quiz\"\\s*:\\s*\\{").findAll(raw).count()
+        assertEquals(18, tipCount)
+        assertEquals(34, plainCount)
+        assertEquals(4, quizCount)
     }
 }

@@ -1106,9 +1106,13 @@ class TopologySceneController {
         "crown_jewel", "vault" -> GlbMapping("mainframe.glb", 1.86f, yawOffsetDeg = 18f)
         "identity", "control" -> GlbMapping("padlock.glb", 1.62f, yawOffsetDeg = -12f)
         "perimeter" -> GlbMapping("satellite_dish.glb", 1.72f, yawOffsetDeg = 25f)
+        "iot_camera" -> GlbMapping("satellite_dish.glb", 1.20f, yawOffsetDeg = 25f)
         "defense", "gateway" -> GlbMapping("router.glb", 1.68f, yawOffsetDeg = 0f)
         "decoy" -> GlbMapping("cyber_drone.glb", 1.72f, yawOffsetDeg = 0f)
         "compute", "bastion", "telemetry" -> GlbMapping("scifi_terminal.glb", 1.68f, yawOffsetDeg = -18f)
+        "iot_tv" -> GlbMapping("scifi_terminal.glb", 1.40f, yawOffsetDeg = -18f)
+        "phone" -> GlbMapping("scifi_terminal.glb", 1.15f, yawOffsetDeg = -18f)
+        "storage" -> GlbMapping("server_rack.glb", 1.40f, yawOffsetDeg = 14f)
         else -> GlbMapping("server_rack.glb", 1.84f, yawOffsetDeg = 14f)
     }
 
