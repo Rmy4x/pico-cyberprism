@@ -125,6 +125,9 @@ data class DefenseReport(
     val summaryZh: String,
     val summaryEn: String,
     val proactiveInterceptions: Int = 0,
+    val score: Int = 0,
+    val maxCombo: Int = 0,
+    val shieldsPlaced: Int = 0,
 )
 
 fun starsFor(report: DefenseReport): Int = when (report.grade) {
@@ -151,6 +154,9 @@ data class SimulationSnapshot(
     val shieldBudget: Int = DEFAULT_SHIELD_BUDGET,
     val activeShields: Int = 0,
     val stepOutcomes: List<StepOutcome> = emptyList(),
+    val combo: Int = 0,
+    val maxCombo: Int = 0,
+    val shieldsPlaced: Int = 0,
 )
 
 class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
@@ -167,6 +173,9 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
     private var lastAudioCue: SpatialAudioCue? = null
     private var threatsMitigated: Int = 0
     private var proactiveInterceptions: Int = 0
+    private var combo: Int = 0
+    private var maxCombo: Int = 0
+    private var shieldsPlaced: Int = 0
     private var audioCueSeq: Long = 0L
     private val manualShields: MutableSet<String> = mutableSetOf()
     private val preIsolationStates: MutableMap<String, NodeState> = mutableMapOf()
@@ -200,6 +209,9 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
         lastAudioCue = null
         threatsMitigated = 0
         proactiveInterceptions = 0
+        combo = 0
+        maxCombo = 0
+        shieldsPlaced = 0
         manualShields.clear()
         preIsolationStates.clear()
         val readyPlain = activeScenario.introZh.ifBlank {
@@ -240,6 +252,7 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             ?: Vec3(0f, 0f, 0f)
 
         if (blockedAtId == null) {
+            combo = 0
             nodeStates[stepSpec.targetId] = stepSpec.newState
             activeThreatEdges += (stepSpec.sourceId to stepSpec.targetId)
             healthScore = (healthScore + stepSpec.healthDelta).coerceIn(0, 100)
@@ -272,6 +285,8 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
         } else {
             threatsMitigated += 1
             proactiveInterceptions += 1
+            combo += 1
+            if (combo > maxCombo) maxCombo = combo
             val mitreSuffix = if (stepSpec.mitreId.isNotBlank()) " (${stepSpec.mitreId})" else ""
             val blockedAtSource = blockedAtId != stepSpec.targetId
             val targetLabel = activeScenario.nodes.firstOrNull { it.id == stepSpec.targetId }?.label ?: stepSpec.targetId
@@ -398,6 +413,7 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
         }
         preIsolationStates[targetId] = current
         manualShields += targetId
+        shieldsPlaced += 1
         nodeStates[targetId] = NodeState.ISOLATED
         val removed = removeThreatEdgesTouching(targetId)
         if (removed > 0) {
@@ -478,6 +494,9 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             shieldBudget = activeScenario.shieldBudget,
             activeShields = manualShields.size,
             stepOutcomes = stepOutcomes.toList(),
+            combo = combo,
+            maxCombo = maxCombo,
+            shieldsPlaced = shieldsPlaced,
         )
     }
 
@@ -493,6 +512,12 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             healthScore >= 45 -> "B"
             else -> "C"
         }
+        val score = (
+            healthScore * 10 +
+                proactiveInterceptions * 150 +
+                maxCombo * 100 -
+                shieldsPlaced * 40
+            ).coerceAtLeast(0)
         val summaryZh = when (grade) {
             "S" -> "完美零信任防线！全部关键资产零失陷，成功拦截 $threatsMitigated 次渗透（含 $proactiveInterceptions 次预判拦截）。"
             "A" -> "防线稳固！快速止损并将健康度保持在 $healthScore%，累计拦截 $threatsMitigated 次。"
@@ -500,7 +525,7 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             else -> "防线被多点突破，请优先隔离关键身份与数据库节点后重演。"
         }
         val summaryEn =
-            "Grade $grade · Health $healthScore% · Compromised $compromised · Mitigated $threatsMitigated (Proactive $proactiveInterceptions)"
+            "Grade $grade · Score $score · Health $healthScore% · Compromised $compromised · Mitigated $threatsMitigated (Proactive $proactiveInterceptions)"
         return DefenseReport(
             grade = grade,
             finalHealth = healthScore,
@@ -510,6 +535,9 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             summaryZh = summaryZh,
             summaryEn = summaryEn,
             proactiveInterceptions = proactiveInterceptions,
+            score = score,
+            maxCombo = maxCombo,
+            shieldsPlaced = shieldsPlaced,
         )
     }
 

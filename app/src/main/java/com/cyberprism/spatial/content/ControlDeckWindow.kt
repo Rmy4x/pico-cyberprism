@@ -37,6 +37,7 @@ import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.platform.LocalAudioEffectPlayer
 import com.pico.spatial.ui.platform.SpatialSoundEffect
+import java.util.Locale
 
 @Composable
 fun ControlDeckWindow() {
@@ -68,7 +69,7 @@ fun ControlDeckWindow() {
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "CyberPrism 控制台 V4",
+                    text = "CyberPrism 控制台 V4.1",
                     color = Color(0xFF38BDF8),
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
@@ -79,25 +80,47 @@ fun ControlDeckWindow() {
                     fontSize = 12.sp,
                 )
             }
-            val health = snapshot?.healthScore ?: 100
-            val healthColor = when {
-                health >= 75 -> Color(0xFF1EE3CF)
-                health >= 45 -> Color(0xFFFFB020)
-                else -> Color(0xFFFF3B5C)
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(healthColor.copy(alpha = 0.16f))
-                    .border(1.dp, healthColor.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "健康度 $health%",
-                    color = healthColor,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                )
+                val combo = snapshot?.combo ?: 0
+                if (combo >= 2) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFF59E0B).copy(alpha = 0.22f))
+                            .border(1.dp, Color(0xFFFBBF24), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "连击 ×$combo",
+                            color = Color(0xFFFDE68A),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                val health = snapshot?.healthScore ?: 100
+                val healthColor = when {
+                    health >= 75 -> Color(0xFF1EE3CF)
+                    health >= 45 -> Color(0xFFFFB020)
+                    else -> Color(0xFFFF3B5C)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(healthColor.copy(alpha = 0.16f))
+                        .border(1.dp, healthColor.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "健康度 $health%",
+                        color = healthColor,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
 
@@ -381,11 +404,102 @@ fun ControlDeckWindow() {
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "得分 ${String.format(Locale.US, "%,d", report.score)} · 最高连击 ${report.maxCombo} · 用盾 ${report.shieldsPlaced}",
+                        color = Color(0xFFFEF08A),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (uiState.lastRunNewRecord) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF78350F))
+                                .border(1.dp, Color(0xFFFBBF24), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "🏆 新纪录！",
+                                color = Color(0xFFFEF3C7),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    } else if (uiState.lastRunFromDemo) {
+                        Text(
+                            text = "路演参考分",
+                            color = Color(0xFFA78BFA),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
                 Text(
                     text = report.summaryZh,
                     color = Color(0xFFF1F5F9),
                     fontSize = 12.sp,
                 )
+            }
+
+            // Local Top-5 Leaderboard Card for current level
+            val board = activeScenario?.let { uiState.progress[it.id]?.leaderboard }.orEmpty()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF0E1729))
+                    .border(1.dp, Color(0xFF283B5E), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = "本关排行榜（前 5 名）",
+                    color = Color(0xFFFBBF24),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (board.isEmpty()) {
+                    Text(
+                        text = "手动通关后记录本关前 5 名（一键路演不入榜）",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp,
+                    )
+                } else {
+                    board.forEachIndexed { idx, entry ->
+                        val isCurrent = !uiState.lastRunFromDemo && idx == uiState.lastRunRankIndex
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isCurrent) Color(0xFF1F2A44) else Color(0xFF131E33))
+                                .border(
+                                    1.dp,
+                                    if (isCurrent) Color(0xFFFBBF24) else Color(0xFF1E293B),
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "#${idx + 1} · ${String.format(Locale.US, "%,d", entry.score)} 分 · 评级 ${entry.grade}",
+                                color = if (isCurrent) Color(0xFFFEF08A) else Color(0xFFE2E8F0),
+                                fontSize = 12.sp,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                            )
+                            Text(
+                                text = if (isCurrent) "${entry.date} · 本局" else entry.date,
+                                color = if (isCurrent) Color(0xFFFBBF24) else Color(0xFF94A3B8),
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                }
             }
 
             if (snapshot.stepOutcomes.isNotEmpty()) {
@@ -697,7 +811,14 @@ fun ControlDeckWindow() {
                     else -> Color(0xFF24334D)
                 }
                 val bestText = if (prog.bestStars > 0) {
-                    "★".repeat(prog.bestStars) + "☆".repeat(3 - prog.bestStars) + " 最佳"
+                    val starsPart = "★".repeat(prog.bestStars) + "☆".repeat(3 - prog.bestStars) + " 最佳"
+                    if (prog.bestScore > 0) {
+                        "$starsPart · 最高 ${String.format(Locale.US, "%,d", prog.bestScore)} 分"
+                    } else {
+                        starsPart
+                    }
+                } else if (prog.bestScore > 0) {
+                    "最高 ${String.format(Locale.US, "%,d", prog.bestScore)} 分"
                 } else {
                     "未通关"
                 }

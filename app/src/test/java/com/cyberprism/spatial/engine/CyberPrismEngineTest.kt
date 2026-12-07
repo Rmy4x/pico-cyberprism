@@ -306,4 +306,71 @@ class CyberPrismEngineTest {
         assertEquals(34, plainCount)
         assertEquals(4, quizCount)
     }
+
+    @Test
+    fun scoreRewardsPrecisionOverShieldSpam() {
+        val preciseEngine = CyberPrismEngine(fixtureScenarios())
+        preciseEngine.isolateNode("web")
+        preciseEngine.isolateNode("db")
+        preciseEngine.stepForward()
+        val preciseReport = requireNotNull(preciseEngine.stepForward().defenseReport)
+
+        val spamEngine = CyberPrismEngine(fixtureScenarios())
+        spamEngine.isolateNode("edge")
+        spamEngine.isolateNode("web")
+        spamEngine.isolateNode("db")
+        spamEngine.stepForward()
+        val spamReport = requireNotNull(spamEngine.stepForward().defenseReport)
+
+        assertEquals(2, preciseReport.shieldsPlaced)
+        assertEquals(3, spamReport.shieldsPlaced)
+        assertEquals(1420, preciseReport.score)
+        assertEquals(1380, spamReport.score)
+        assertTrue(preciseReport.score > spamReport.score)
+    }
+
+    @Test
+    fun comboResetsOnLandedStep() {
+        val engine = CyberPrismEngine(fixtureScenarios())
+        engine.isolateNode("web")
+        val step1 = engine.stepForward()
+        assertEquals(1, step1.combo)
+        assertEquals(1, step1.maxCombo)
+
+        // Release shield on web so step 2 lands from web -> db
+        engine.isolateOrRestoreSelected()
+        val step2 = engine.stepForward()
+        assertEquals(0, step2.combo)
+        assertEquals(1, step2.maxCombo)
+        assertEquals(1, step2.defenseReport?.maxCombo)
+    }
+
+    @Test
+    fun maxComboTracksLongestStreak() {
+        val base = fixtureScenarios().first()
+        val step3 = IncidentStep(3, "edge", "web", NodeState.ALERT, -10, "PING", "w", "w")
+        val step4 = IncidentStep(4, "web", "db", NodeState.COMPROMISED, -15, "SIREN", "c", "c")
+        val fourStep = base.copy(incidentSteps = base.incidentSteps + listOf(step3, step4))
+        val engine = CyberPrismEngine(listOf(fourStep))
+
+        // Block step 1 & step 2 (streak = 2)
+        engine.isolateNode("web")
+        engine.stepForward()
+        val s2 = engine.stepForward()
+        assertEquals(2, s2.combo)
+        assertEquals(2, s2.maxCombo)
+
+        // Let step 3 land (combo resets to 0, maxCombo stays 2)
+        engine.isolateOrRestoreSelected()
+        val s3 = engine.stepForward()
+        assertEquals(0, s3.combo)
+        assertEquals(2, s3.maxCombo)
+
+        // Block step 4 (combo = 1, maxCombo still 2)
+        engine.isolateNode("db")
+        val s4 = engine.stepForward()
+        assertEquals(1, s4.combo)
+        assertEquals(2, s4.maxCombo)
+        assertEquals(2, s4.defenseReport?.maxCombo)
+    }
 }

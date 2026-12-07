@@ -57,6 +57,8 @@ import com.pico.spatial.core.math.EulerAngles
 import com.pico.spatial.core.math.Quat
 import com.pico.spatial.core.math.Vector3
 import java.util.ArrayDeque
+import java.util.LinkedHashMap
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.acos
@@ -91,6 +93,12 @@ class TopologySceneController {
         private const val THREAT_PACKET_PERIOD_S = 1.25f
         private const val HEALTHY_PACKET_PERIOD_S = 3.25f
         private const val FORECAST_ORB_PERIOD_S = 1.7f
+        private const val HACKER_HOVER_OFFSET_Y = 0.045f
+        private const val HACKER_HOVER_HALF_PERIOD_S = 0.8f
+        private const val HACKER_FLY_DURATION_S = 1.2f
+        private const val HACKER_DRONE_SCALE = 0.0534f
+        private const val MAX_POPUP_CACHE_SIZE = 8
+        private val HACKER_EXIT_POS = Vector3(0f, 0.42f, -0.15f)
 
         private val ARTIST_GLB_NAMES = listOf(
             "server_rack.glb",
@@ -126,6 +134,7 @@ class TopologySceneController {
     private data class NodeVisuals(
         val node: TopologyNode,
         val container: Entity,
+        val shakeGroup: Entity,
         val modelGroup: Entity,
         val role: String,
         val baseHaloRing: ModelEntity,
@@ -154,13 +163,24 @@ class TopologySceneController {
     private var builtAssetRevision: Int = -1
     private var selectionHalo: ModelEntity? = null
     private var holoDeckSurface: ModelEntity? = null
+    private var stageBezelEntity: ModelEntity? = null
     private var dynamicThreatLight: Entity? = null
     private var threatParticleEntity: Entity? = null
+    private var blockBurstParticleEntity: Entity? = null
     private var ambientParticleEntity: Entity? = null
     private var forecastArcEntity: ModelEntity? = null
     private var forecastOrbEntity: ModelEntity? = null
     private var spatialAudioBeacon: Entity? = null
     private var attachedCalloutRef: Entity? = null
+
+    private var hackerAvatarParent: Entity? = null
+    private var hackerAvatarHover: Entity? = null
+    private var hackerAvatarNameplate: ModelEntity? = null
+    private var hackerEntryPos: Vector3? = null
+    private var hackerAvatarPos: Vector3? = null
+    private var lastOutcomeCount: Int = 0
+    private var lastHadReport: Boolean = false
+    private var floatingPopupEntity: ModelEntity? = null
 
     private val nodeVisuals = mutableMapOf<String, NodeVisuals>()
     private val nodeBasePositions = mutableMapOf<String, Vector3>()
@@ -183,6 +203,22 @@ class TopologySceneController {
 
     private val nameplateTextures = mutableMapOf<String, TextureResource>()
     private val nameplateMaterials = mutableMapOf<String, UnlitMaterial>()
+    private val popupCache = object : LinkedHashMap<String, Pair<TextureResource, UnlitMaterial>>(
+        MAX_POPUP_CACHE_SIZE + 1,
+        0.75f,
+        true,
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, Pair<TextureResource, UnlitMaterial>>,
+        ): Boolean {
+            if (size > MAX_POPUP_CACHE_SIZE) {
+                runCatching { eldest.value.second.close() }
+                runCatching { eldest.value.first.close() }
+                return true
+            }
+            return false
+        }
+    }
     private val appliedRingMaterials = mutableMapOf<String, Material>()
     private val appliedNameplateKeys = mutableMapOf<String, String>()
     private val appliedEdgeMaterials = mutableMapOf<String, Material>()
@@ -557,7 +593,9 @@ class TopologySceneController {
         val effectiveRev = maxOf(assetRevision, loadedAssetRevision)
 
         if (builtScenarioId != snapshot.scenarioId || builtAssetRevision != effectiveRev || rootEntity == null) {
-            rebuildScene(content, snapshot.scenarioId, effectiveRev, snapshot.nodes, snapshot.edges, state.expertMode)
+            val firstSource = state.activeScenario?.incidentSteps?.minByOrNull { it.step }?.sourceId
+                ?: snapshot.nodes.firstOrNull()?.id
+            rebuildScene(content, snapshot.scenarioId, effectiveRev, snapshot.nodes, snapshot.edges, state.expertMode, firstSource, snapshot.stepOutcomes)
         }
 
         val root = rootEntity ?: return
@@ -795,6 +833,143 @@ class TopologySceneController {
                 setScaleVector(Vector3(state.zoomScale, state.zoomScale, state.zoomScale))
             }
         }
+
+        // Hacker drone nameplate stays visible only in novice mode
+        hackerAvatarNameplate?.let { np ->
+            val showNp = state.showLabels && !state.expertMode && (hackerAvatarParent?.selfEnabled == true)
+            val justShown = showNp && !np.selfEnabled
+            if (np.selfEnabled != showNp) np.enabled = showNp
+            if (showNp && (yawChanged || justShown)) {
+                transformOf(np).setQuaternion(billboardYaw)
+            }
+        }
+
+        syncStepOutcomeAnimations(snapshot, billboardYaw)
+    }
+
+    fun hideBlockBurst() {
+        blockBurstParticleEntity?.let { if (it.selfEnabled) it.enabled = false }
+    }
+
+    fun hideFloatingPopup() {
+        floatingPopupEntity?.let {
+            if (it.selfEnabled) it.enabled = false
+            stopAnimations(it)
+        }
+    }
+
+    fun hideHackerAvatar() {
+        hackerAvatarParent?.let {
+            if (it.selfEnabled) it.enabled = false
+            stopAnimations(it)
+        }
+    }
+
+    fun playVictorySealAudio(spatialAudioEnabled: Boolean) {
+        if (spatialAudioEnabled) {
+            playSpatialAudioCue("VAULT_SEAL", 0f, 0f, 0f)
+        }
+    }
+
+    private fun hoverPosForNode(nodeId: String?): Vector3? =
+        nodeId?.let { nodeBasePositions[it] }?.let { Vector3(it.x, it.y + HACKER_HOVER_OFFSET_Y, it.z) }
+
+    private fun syncStepOutcomeAnimations(
+        snapshot: com.cyberprism.spatial.engine.SimulationSnapshot,
+        billboardYaw: Quat,
+    ) {
+        val avatar = hackerAvatarParent
+        val outcomes = snapshot.stepOutcomes
+        val hasReport = snapshot.defenseReport != null
+
+        // Reset simulation in the same scenario: snap hacker drone cleanly back to entry node
+        if (outcomes.isEmpty() && lastOutcomeCount > 0) {
+            lastOutcomeCount = 0
+            lastHadReport = false
+            hideBlockBurst()
+            hideFloatingPopup()
+            if (avatar != null) {
+                stopAnimations(avatar)
+                avatar.enabled = true
+                val resetPos = hackerEntryPos ?: Vector3(0f, 0.16f, -0.12f)
+                transformOf(avatar).setPosition(resetPos)
+                hackerAvatarPos = resetPos
+            }
+            return
+        }
+
+        var handledReportInStep = false
+        if (outcomes.size > lastOutcomeCount) {
+            lastOutcomeCount = outcomes.size
+            val outcome = outcomes.last()
+            val from = hackerAvatarPos ?: hackerEntryPos ?: hoverPosForNode(outcome.sourceId) ?: Vector3(0f, 0.16f, -0.12f)
+            val srcHover = hoverPosForNode(outcome.sourceId) ?: from
+            val tgtHover = hoverPosForNode(outcome.targetId) ?: from
+            val exitNow = hasReport && !lastHadReport
+            if (exitNow) {
+                lastHadReport = true
+                handledReportInStep = true
+            }
+
+            if (outcome.landed) {
+                nodeVisuals[outcome.targetId]?.let { playNodeShake(it.shakeGroup) }
+                if (avatar != null) {
+                    avatar.enabled = true
+                    if (exitNow) {
+                        val flyRes = getOrCreateFlyResource(from, tgtHover, HACKER_FLY_DURATION_S, EaseType.EASE_INOUT)
+                        val exitRes = getOrCreateFlyResource(tgtHover, HACKER_EXIT_POS, HACKER_FLY_DURATION_S, EaseType.EASE_IN)
+                        playSequence(avatar, "seq:${vecKey(from)}>${vecKey(tgtHover)}>exit", listOf(flyRes, exitRes))
+                        hackerAvatarPos = HACKER_EXIT_POS
+                    } else {
+                        flyOnce(avatar, from, tgtHover, HACKER_FLY_DURATION_S, EaseType.EASE_INOUT)
+                        hackerAvatarPos = tgtHover
+                    }
+                }
+            } else {
+                val blockNodeId = outcome.blockedAtId ?: outcome.targetId
+                val blockPos = nodeBasePositions[blockNodeId]
+                val blockHover = hoverPosForNode(blockNodeId) ?: tgtHover
+                shieldRigs[blockNodeId]?.let { playShieldRebound(it.group) }
+                if (blockPos != null) {
+                    blockBurstParticleEntity?.let { p ->
+                        transformOf(p).setPosition(blockPos)
+                        p.enabled = true
+                    }
+                    val popText = if (snapshot.combo >= 2) "连击 ×${snapshot.combo}！" else "拦截！+150"
+                    triggerFloatingPopup(blockPos, popText, billboardYaw)
+                }
+                if (avatar != null) {
+                    avatar.enabled = true
+                    val bouncePt = lerpVec(from, blockHover, 0.6f)
+                    val outRes = getOrCreateFlyResource(from, bouncePt, 0.55f, EaseType.EASE_OUT)
+                    val backRes = getOrCreateFlyResource(bouncePt, srcHover, 0.65f, EaseType.EASE_INOUT)
+                    val seqList = mutableListOf(outRes, backRes)
+                    val seqKey = StringBuilder("bounce:${vecKey(from)}>${vecKey(bouncePt)}>${vecKey(srcHover)}")
+                    if (exitNow) {
+                        seqList += getOrCreateFlyResource(srcHover, HACKER_EXIT_POS, HACKER_FLY_DURATION_S, EaseType.EASE_IN)
+                        seqKey.append(">exit")
+                        hackerAvatarPos = HACKER_EXIT_POS
+                    } else {
+                        hackerAvatarPos = srcHover
+                    }
+                    playSequence(avatar, seqKey.toString(), seqList)
+                }
+            }
+        }
+
+        if (hasReport && !lastHadReport && !handledReportInStep) {
+            lastHadReport = true
+            if (avatar != null) {
+                val from = hackerAvatarPos ?: hackerEntryPos ?: Vector3(0f, 0.16f, -0.12f)
+                avatar.enabled = true
+                flyOnce(avatar, from, HACKER_EXIT_POS, HACKER_FLY_DURATION_S, EaseType.EASE_IN)
+                hackerAvatarPos = HACKER_EXIT_POS
+            }
+        }
+
+        if (handledReportInStep && snapshot.defenseReport?.grade == "S") {
+            stageBezelEntity?.let { playStageSPulse(it) }
+        }
     }
 
     fun dispose() {
@@ -806,12 +981,22 @@ class TopologySceneController {
         builtAssetRevision = -1
         selectionHalo = null
         holoDeckSurface = null
+        stageBezelEntity = null
         dynamicThreatLight = null
         threatParticleEntity = null
+        blockBurstParticleEntity = null
         ambientParticleEntity = null
         forecastArcEntity = null
         forecastOrbEntity = null
         spatialAudioBeacon = null
+        hackerAvatarParent = null
+        hackerAvatarHover = null
+        hackerAvatarNameplate = null
+        hackerEntryPos = null
+        hackerAvatarPos = null
+        lastOutcomeCount = 0
+        lastHadReport = false
+        floatingPopupEntity = null
         nodeVisuals.clear()
         nodeBasePositions.clear()
         shieldRigs.clear()
@@ -836,6 +1021,11 @@ class TopologySceneController {
         nameplateMaterials.clear()
         nameplateTextures.values.forEach { t -> runCatching { t.close() } }
         nameplateTextures.clear()
+        popupCache.values.forEach { (tex, mat) ->
+            runCatching { mat.close() }
+            runCatching { tex.close() }
+        }
+        popupCache.clear()
 
         glbTrees.values.forEach { tree -> closeGlbTreeResources(tree) }
         glbTrees.clear()
@@ -856,10 +1046,20 @@ class TopologySceneController {
         nodes: List<TopologyNode>,
         edges: List<TopologyEdge>,
         expertMode: Boolean,
+        firstStepSourceId: String?,
+        existingOutcomes: List<com.cyberprism.spatial.engine.StepOutcome>,
     ) {
         attachedCalloutRef = null
         rootEntity?.destroy(recursively = true)
         releaseAnimationResources()
+        stageBezelEntity = null
+        blockBurstParticleEntity = null
+        hackerAvatarParent = null
+        hackerAvatarHover = null
+        hackerAvatarNameplate = null
+        hackerEntryPos = null
+        hackerAvatarPos = null
+        floatingPopupEntity = null
         nodeVisuals.clear()
         nodeBasePositions.clear()
         shieldRigs.clear()
@@ -1066,7 +1266,80 @@ class TopologySceneController {
             spinLoopY(it, 0f, SELECTION_HALO_PERIOD_S)
         }
 
+        buildHackerAvatarAndPopup(root, firstStepSourceId, existingOutcomes, expertMode)
+
         Log.i(TAG, "rebuildScene complete: scenario=$scenarioId rev=$assetRevision nodes=${nodeVisuals.size} glbParts=$totalGlbParts")
+    }
+
+    private fun buildHackerAvatarAndPopup(
+        root: Entity,
+        firstStepSourceId: String?,
+        existingOutcomes: List<com.cyberprism.spatial.engine.StepOutcome>,
+        expertMode: Boolean,
+    ) {
+        val entryHover = hoverPosForNode(firstStepSourceId) ?: Vector3(0f, 0.16f, -0.12f)
+        hackerEntryPos = entryHover
+        val currentTargetId = existingOutcomes.lastOrNull()?.let { if (it.landed) it.targetId else it.sourceId }
+        val startHover = hoverPosForNode(currentTargetId) ?: entryHover
+        hackerAvatarPos = startHover
+        lastOutcomeCount = existingOutcomes.size
+        lastHadReport = false
+
+        val parent = Entity().apply {
+            setName("hacker_avatar")
+            transformOf(this).setPosition(startHover)
+        }
+        val hover = Entity().apply {
+            setName("hacker_avatar_hover")
+            transformOf(this).setPosition(Vector3(0f, 0f, 0f))
+            components.set(PointLightComponent(Color4(1.0f, 0.14f, 0.24f, 1.0f), 120f, 0.35f))
+        }
+        val scaleWrap = Entity().apply {
+            setName("hacker_avatar_scale")
+            transformOf(this).setScaleVector(Vector3(HACKER_DRONE_SCALE, HACKER_DRONE_SCALE, HACKER_DRONE_SCALE))
+        }
+        val droneTree = glbTrees["cyber_drone.glb"]
+        if (droneTree != null) {
+            scaleWrap.addChild(instantiateGlbTree(droneTree, "pbr:hacker_avatar", intArrayOf(0)))
+        } else {
+            scaleWrap.addChild(
+                ModelEntity(meshThreatOrbA, matPulseThreat).apply {
+                    setName("fallback_hacker_avatar")
+                    transformOf(this).setScaleVector(Vector3(32f, 32f, 32f))
+                }
+            )
+        }
+        hover.addChild(scaleWrap)
+
+        val nameplateMesh = quadMeshes["nameplate_quad.glb"]
+        val hackerNp = if (nameplateMesh != null) {
+            val mat = getOrCreateStaticBadgeMaterial("badge:hacker_drone", "黑客", "入侵体", 0xFFFF3B5C.toInt())
+            ModelEntity(nameplateMesh, mat).apply {
+                setName("nameplate:hacker_avatar")
+                enabled = !expertMode
+                transformOf(this).apply {
+                    setPosition(Vector3(0f, 0.036f, 0f))
+                    setScaleVector(Vector3(0.068f, 0.068f, 1.0f))
+                }
+            }.also { hover.addChild(it) }
+        } else {
+            null
+        }
+        parent.addChild(hover)
+        root.addChild(parent)
+        hoverLoopY(hover)
+        hackerAvatarParent = parent
+        hackerAvatarHover = hover
+        hackerAvatarNameplate = hackerNp
+
+        if (nameplateMesh != null) {
+            val initMat = getOrCreatePopupMaterial("拦截！+150")
+            floatingPopupEntity = ModelEntity(nameplateMesh, initMat).apply {
+                setName("floating_popup")
+                enabled = false
+                transformOf(this).setScaleVector(Vector3(0.072f, 0.072f, 1.0f))
+            }.also { root.addChild(it) }
+        }
     }
 
     private fun buildMinimalistHaloStage(root: Entity) {
@@ -1089,12 +1362,10 @@ class TopologySceneController {
         }
 
         // Single hairline architectural outer bezel + quiet inner focus ring
-        root.addChild(
-            ModelEntity(meshStageBezelRing, matStageBezelGlow).apply {
-                setName("vision_stage_bezel")
-                transformOf(this).setPosition(Vector3(0f, PEDESTAL_Y + 0.001f, 0f))
-            }
-        )
+        stageBezelEntity = ModelEntity(meshStageBezelRing, matStageBezelGlow).apply {
+            setName("vision_stage_bezel")
+            transformOf(this).setPosition(Vector3(0f, PEDESTAL_Y + 0.001f, 0f))
+        }.also { root.addChild(it) }
         root.addChild(
             ModelEntity(meshStageInnerRing, matStageSubtleRing).apply {
                 setName("vision_stage_inner")
@@ -1138,11 +1409,16 @@ class TopologySceneController {
 
         val mapping = glbMappingForRole(node.role)
         val baseYawRad = mapping.yawOffsetDeg * (PI.toFloat() / 180f)
+        val shakeGroup = Entity().apply {
+            setName("shake:${node.id}")
+            transformOf(this).setPosition(Vector3(0f, 0f, 0f))
+        }
+        container.addChild(shakeGroup)
         val modelGroup = Entity().apply {
             setName("hw_group:${node.id}")
             transformOf(this).setQuaternion(Quat(Vector3(0f, 1f, 0f), baseYawRad))
         }
-        container.addChild(modelGroup)
+        shakeGroup.addChild(modelGroup)
 
         val tree = glbTrees[mapping.assetName]
         val hwScale = radius * mapping.scaleFactor
@@ -1193,6 +1469,7 @@ class TopologySceneController {
         return NodeVisuals(
             node = node,
             container = container,
+            shakeGroup = shakeGroup,
             modelGroup = modelGroup,
             role = node.role,
             baseHaloRing = baseHaloRing,
@@ -1210,6 +1487,27 @@ class TopologySceneController {
         return text.take(count.coerceAtLeast(1)) + ellipsis
     }
 
+    private fun getOrCreateStaticBadgeMaterial(
+        cacheKey: String,
+        title: String,
+        subtitle: String,
+        accentColor: Int,
+        monospaceSub: Boolean = false,
+    ): UnlitMaterial {
+        nameplateMaterials[cacheKey]?.let { return it }
+        val (tex, mat) = buildPillTextureAndMaterial(title, subtitle, accentColor, monospaceSub)
+        nameplateTextures[cacheKey] = tex
+        nameplateMaterials[cacheKey] = mat
+        return mat
+    }
+
+    private fun getOrCreatePopupMaterial(label: String): UnlitMaterial {
+        popupCache[label]?.let { return it.second }
+        val (tex, mat) = buildPillTextureAndMaterial(label, "零信任拦截得分", 0xFF1EE3CF.toInt(), false)
+        popupCache[label] = tex to mat
+        return mat
+    }
+
     private fun getOrCreateNameplateMaterial(
         node: TopologyNode,
         state: NodeState,
@@ -1217,12 +1515,6 @@ class TopologySceneController {
     ): UnlitMaterial {
         val key = "${node.id}:${state.name}:$expertMode"
         nameplateMaterials[key]?.let { return it }
-
-        val w = 320
-        val h = 76
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        canvas.drawColor(AndroidColor.TRANSPARENT)
 
         val accentColor = when (state) {
             NodeState.HEALTHY -> when (node.role) {
@@ -1233,45 +1525,6 @@ class TopologySceneController {
             NodeState.ALERT -> 0xFFFFB020.toInt()
             NodeState.COMPROMISED -> 0xFFFF3B5C.toInt()
             NodeState.ISOLATED -> 0xFF38BDF8.toInt()
-        }
-
-        // Translucent VisionOS dark glass pill with 1.8px hairline stroke
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xCC070D19.toInt()
-            style = Paint.Style.FILL
-        }
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = (accentColor and 0x00FFFFFF) or 0xAA000000.toInt()
-            style = Paint.Style.STROKE
-            strokeWidth = 2.0f
-        }
-        val rect = RectF(3f, 3f, w - 3f, h - 3f)
-        canvas.drawRoundRect(rect, 26f, 26f, bgPaint)
-        canvas.drawRoundRect(rect, 26f, 26f, borderPaint)
-
-        // Glowing circular status dot on left
-        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = accentColor
-            style = Paint.Style.FILL
-        }
-        canvas.drawCircle(24f, h * 0.5f, 6.5f, dotPaint)
-
-        val maxTextWidthPx = w - 40f - 16f
-
-        // Asset display label (pixel-accurate breakText truncation for CJK & Latin)
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFF8FAFC.toInt()
-            textSize = 24f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
-        val clippedTitle = ellipsizeByWidth(titlePaint, node.label, maxTextWidthPx)
-        canvas.drawText(clippedTitle, 40f, 35f, titlePaint)
-
-        // Mode-aware status subtitle
-        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF94A3B8.toInt()
-            textSize = 17f
-            typeface = if (expertMode) Typeface.MONOSPACE else Typeface.SANS_SERIF
         }
         val rawSub = if (expertMode) {
             val stateBadgeText = when (state) {
@@ -1289,15 +1542,57 @@ class TopologySceneController {
                 NodeState.ISOLATED -> "已隔离"
             }
         }
-        val clippedSub = ellipsizeByWidth(subPaint, rawSub, maxTextWidthPx)
-        canvas.drawText(clippedSub, 40f, 59f, subPaint)
+        return getOrCreateStaticBadgeMaterial(key, node.label, rawSub, accentColor, monospaceSub = expertMode)
+    }
 
-        val tex = TextureResource.create(bmp).apply {
-            runCatching { toGlobal() }
+    private fun buildPillTextureAndMaterial(
+        title: String,
+        subtitle: String,
+        accentColor: Int,
+        monospaceSub: Boolean,
+    ): Pair<TextureResource, UnlitMaterial> {
+        val w = 320
+        val h = 76
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(AndroidColor.TRANSPARENT)
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xCC070D19.toInt()
+            style = Paint.Style.FILL
         }
-        bmp.recycle()
-        nameplateTextures[key] = tex
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = (accentColor and 0x00FFFFFF) or 0xAA000000.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = 2.0f
+        }
+        val rect = RectF(3f, 3f, w - 3f, h - 3f)
+        canvas.drawRoundRect(rect, 26f, 26f, bgPaint)
+        canvas.drawRoundRect(rect, 26f, 26f, borderPaint)
 
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentColor
+            style = Paint.Style.FILL
+        }
+        canvas.drawCircle(24f, h * 0.5f, 6.5f, dotPaint)
+
+        val maxTextWidthPx = w - 40f - 16f
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFF8FAFC.toInt()
+            textSize = 24f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        canvas.drawText(ellipsizeByWidth(titlePaint, title, maxTextWidthPx), 40f, 35f, titlePaint)
+
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF94A3B8.toInt()
+            textSize = 17f
+            typeface = if (monospaceSub) Typeface.MONOSPACE else Typeface.SANS_SERIF
+        }
+        canvas.drawText(ellipsizeByWidth(subPaint, subtitle, maxTextWidthPx), 40f, 59f, subPaint)
+
+        val tex = TextureResource.create(bmp).apply { runCatching { toGlobal() } }
+        bmp.recycle()
         val mat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
             setBaseColor(Color4(1f, 1f, 1f, 1f))
             setBaseColorTexture(tex)
@@ -1305,8 +1600,7 @@ class TopologySceneController {
             setDepthWrite(false)
             toGlobal()
         }
-        nameplateMaterials[key] = mat
-        return mat
+        return tex to mat
     }
 
     private fun buildParticlesAndAudio(root: Entity) {
@@ -1393,6 +1687,48 @@ class TopologySceneController {
             }
             root.addChild(ambient)
             ambientParticleEntity = ambient
+        }
+
+        runCatching {
+            val burstParticles = Entity().apply {
+                setName("block_burst_particles")
+                enabled = false
+                transformOf(this)
+                val pc = ParticleComponent().apply {
+                    isEmitting = true
+                    isLoop = true
+                    emitterShape = ParticleEmitterShape(type = ParticleEmitterShapeType.SPHERE)
+                    birthRateFull = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.CONSTANT, 24f, 24f)
+                    mainSimulation.apply {
+                        maxParticleCount = 36
+                        startColor = ParticleColorVaryingProperty(
+                            ParticleVaryingPropertyType.RANDOM,
+                            Color4(0.12f, 0.95f, 0.92f, 1.0f),
+                            Color4(0.28f, 0.82f, 1.0f, 1.0f),
+                        )
+                        startSize = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 0.008f, 0.015f)
+                        startSpeed = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 0.08f, 0.18f)
+                        lifetime = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 0.30f, 0.55f)
+                        emitSpreadingAngle = 360f
+                        isMotionEnabled = true
+                        acceleration = Vector3(0f, 0.08f, 0f)
+                        isColorGradientEnabled = true
+                        colorGradient = ParticleColorGradient(
+                            startColor = Color4(0.18f, 0.96f, 0.94f, 0.95f),
+                            endColor = Color4(0.10f, 0.72f, 1.0f, 0.0f),
+                        )
+                        particleType = ParticleType.BILLBOARD
+                        facingMode = ParticleFacingMode.CAMERA_POSITION
+                        material.apply {
+                            blendingMode = ParticleBlendingMode.ADDITIVE
+                            baseColorMap = tex
+                        }
+                    }
+                }
+                components.set(pc)
+            }
+            root.addChild(burstParticles)
+            blockBurstParticleEntity = burstParticles
         }
 
         runCatching {
@@ -1548,6 +1884,157 @@ class TopologySceneController {
             )
         }
     }
+
+    private fun hoverLoopY(entity: Entity) {
+        playLoop(entity, "hacker_hover:$HACKER_HOVER_HALF_PERIOD_S") {
+            TweenAnimation.createTweenAnimation(
+                bindTarget = AnimationBindTarget.bindPosition(),
+                from = Vector3(0f, -0.005f, 0f),
+                to = Vector3(0f, 0.005f, 0f),
+                duration = HACKER_HOVER_HALF_PERIOD_S,
+                repeatMode = RepeatMode.REVERSE,
+                repeatCount = SpatialAnimation.INFINITE,
+                easeType = EaseType.EASE_INOUT,
+            )
+        }
+    }
+
+    private fun getOrCreateTweenResource(key: String, animation: () -> TweenAnimation): AnimationResource =
+        animationResources.getOrPut(key) { AnimationResource.generateWithTweenAnimation(animation()) }
+
+    private fun getOrCreateSequenceResource(key: String, steps: List<AnimationResource>): AnimationResource? =
+        runCatching {
+            animationResources.getOrPut(key) { AnimationResource.sequence(steps) }
+        }.onFailure { exc -> Log.w(TAG, "Native tween failed building sequence $key", exc) }.getOrNull()
+
+    private fun getOrCreateFlyResource(
+        from: Vector3,
+        to: Vector3,
+        durationSec: Float,
+        easeType: EaseType,
+    ): AnimationResource {
+        val key = "fly:${vecKey(from)}>${vecKey(to)}:${String.format(Locale.US, "%.2f", durationSec)}:${easeType.name}"
+        return getOrCreateTweenResource(key) {
+            TweenAnimation.createTweenAnimation(
+                bindTarget = AnimationBindTarget.bindPosition(),
+                from = from,
+                to = to,
+                duration = durationSec,
+                repeatMode = RepeatMode.NONE,
+                repeatCount = 0,
+                easeType = easeType,
+            )
+        }
+    }
+
+    private fun flyOnce(
+        entity: Entity,
+        from: Vector3,
+        to: Vector3,
+        durationSec: Float,
+        easeType: EaseType,
+    ) {
+        runCatching {
+            val res = getOrCreateFlyResource(from, to, durationSec, easeType)
+            stopAnimations(entity)
+            transformOf(entity).setPosition(from)
+            entity.playAnimation(res)
+        }.onFailure { exc -> Log.w(TAG, "Native tween failed on ${entity.getName()}", exc) }
+    }
+
+    private fun playSequence(entity: Entity, key: String, steps: List<AnimationResource>) {
+        val seq = getOrCreateSequenceResource(key, steps) ?: return
+        runCatching {
+            stopAnimations(entity)
+            entity.playAnimation(seq)
+        }.onFailure { exc -> Log.w(TAG, "Native tween failed on ${entity.getName()}", exc) }
+    }
+
+    private fun playShieldRebound(entity: Entity) {
+        playLoop(entity, "shield_rebound") {
+            TweenAnimation.createTweenAnimation(
+                bindTarget = AnimationBindTarget.bindScale(),
+                from = Vector3(1f, 1f, 1f),
+                to = Vector3(1.35f, 1.35f, 1.35f),
+                duration = 0.18f,
+                repeatMode = RepeatMode.REVERSE,
+                repeatCount = 1,
+                easeType = EaseType.EASE_OUT,
+            )
+        }
+    }
+
+    private fun playNodeShake(entity: Entity) {
+        runCatching {
+            val s1 = getOrCreateTweenResource("shake_s1") {
+                TweenAnimation.createTweenAnimation(
+                    bindTarget = AnimationBindTarget.bindPosition(),
+                    from = Vector3(0f, 0f, 0f),
+                    to = Vector3(0.004f, 0f, 0f),
+                    duration = 0.03f,
+                    repeatMode = RepeatMode.NONE,
+                    repeatCount = 0,
+                    easeType = EaseType.LINEAR,
+                )
+            }
+            val s2 = getOrCreateTweenResource("shake_s2") {
+                TweenAnimation.createTweenAnimation(
+                    bindTarget = AnimationBindTarget.bindPosition(),
+                    from = Vector3(0.004f, 0f, 0f),
+                    to = Vector3(-0.004f, 0f, 0f),
+                    duration = 0.06f,
+                    repeatMode = RepeatMode.REVERSE,
+                    repeatCount = 2,
+                    easeType = EaseType.LINEAR,
+                )
+            }
+            val s3 = getOrCreateTweenResource("shake_s3") {
+                TweenAnimation.createTweenAnimation(
+                    bindTarget = AnimationBindTarget.bindPosition(),
+                    from = Vector3(-0.004f, 0f, 0f),
+                    to = Vector3(0f, 0f, 0f),
+                    duration = 0.03f,
+                    repeatMode = RepeatMode.NONE,
+                    repeatCount = 0,
+                    easeType = EaseType.LINEAR,
+                )
+            }
+            val seq = getOrCreateSequenceResource("node_shake", listOf(s1, s2, s3)) ?: return
+            stopAnimations(entity)
+            transformOf(entity).setPosition(Vector3(0f, 0f, 0f))
+            entity.playAnimation(seq)
+        }.onFailure { exc -> Log.w(TAG, "Native tween failed on ${entity.getName()}", exc) }
+    }
+
+    private fun playStageSPulse(entity: Entity) {
+        playLoop(entity, "stage_s_pulse") {
+            TweenAnimation.createTweenAnimation(
+                bindTarget = AnimationBindTarget.bindScale(),
+                from = Vector3(1f, 1f, 1f),
+                to = Vector3(1.07f, 1.0f, 1.07f),
+                duration = 0.45f,
+                repeatMode = RepeatMode.REVERSE,
+                repeatCount = 1,
+                easeType = EaseType.EASE_INOUT,
+            )
+        }
+    }
+
+    private fun triggerFloatingPopup(basePos: Vector3, label: String, billboardYaw: Quat) {
+        val pop = floatingPopupEntity ?: return
+        val from = Vector3(basePos.x, basePos.y + 0.032f, basePos.z)
+        val to = Vector3(basePos.x, basePos.y + 0.072f, basePos.z)
+        setEntityMaterial(pop, getOrCreatePopupMaterial(label))
+        transformOf(pop).setQuaternion(billboardYaw)
+        pop.enabled = true
+        flyOnce(pop, from, to, 1.0f, EaseType.EASE_OUT)
+    }
+
+    private fun lerpVec(a: Vector3, b: Vector3, t: Float) =
+        Vector3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)
+
+    private fun vecKey(v: Vector3): String =
+        String.format(Locale.US, "%.3f,%.3f,%.3f", v.x, v.y, v.z)
 
     private fun distance(a: Vector3, b: Vector3): Float {
         val dx = b.x - a.x

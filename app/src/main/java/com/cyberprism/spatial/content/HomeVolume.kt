@@ -104,6 +104,26 @@ fun HomeVolume() {
         }
     }
 
+    LaunchedEffect(uiState.snapshot?.stepOutcomes?.size, uiState.snapshot?.scenarioId) {
+        val outcomes = uiState.snapshot?.stepOutcomes
+        if (!outcomes.isNullOrEmpty() && !outcomes.last().landed) {
+            delay(600L)
+            sceneController.hideBlockBurst()
+            delay(450L)
+            sceneController.hideFloatingPopup()
+        }
+    }
+
+    LaunchedEffect(uiState.snapshot?.defenseReport != null, uiState.snapshot?.scenarioId) {
+        val report = uiState.snapshot?.defenseReport ?: return@LaunchedEffect
+        if (report.grade == "S") {
+            delay(400L)
+            sceneController.playVictorySealAudio(uiState.spatialAudioEnabled)
+        }
+        delay(1800L)
+        sceneController.hideHackerAvatar()
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             frame.content = null
@@ -269,7 +289,7 @@ fun HomeVolume() {
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "CyberPrism 灵境哨兵 V4 · 空间安全数字孪生",
+                    text = "CyberPrism 灵境哨兵 V4.1 · 空间安全数字孪生",
                     color = Color(0xFF38BDF8),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
