@@ -154,6 +154,23 @@ class CyberPrismEngineTest {
     }
 
     @Test
+    fun autopilotRemediatesThenPreShieldsAndFinishesWithSGrade() {
+        val engine = CyberPrismEngine(fixtureScenarios())
+        var snap = engine.snapshot()
+        var guard = 0
+        while (snap.defenseReport == null && guard++ < 20) {
+            snap = engine.autopilotStep()
+        }
+        val report = requireNotNull(snap.defenseReport)
+        assertEquals("S", report.grade)
+        assertEquals(0, report.compromisedCount)
+        assertEquals(1, report.proactiveInterceptions)
+        assertEquals(95, report.finalHealth)
+        assertTrue(snap.activeShields <= snap.shieldBudget)
+        assertEquals(snap, engine.autopilotStep())
+    }
+
+    @Test
     fun isolatedNodeBlocksCompromiseAndTracksProactiveForecast() {
         val engine = CyberPrismEngine(fixtureScenarios())
         assertEquals(1, engine.snapshot().nextStepForecast?.step)

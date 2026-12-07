@@ -27,6 +27,11 @@ import com.pico.spatial.core.ecs.ObjectAudioComponent
 import com.pico.spatial.core.ecs.ParticleComponent
 import com.pico.spatial.core.ecs.PointLightComponent
 import com.pico.spatial.core.ecs.TransformComponent
+import com.pico.spatial.core.ecs.animation.AnimationBindTarget
+import com.pico.spatial.core.ecs.animation.EaseType
+import com.pico.spatial.core.ecs.animation.RepeatMode
+import com.pico.spatial.core.ecs.animation.SpatialAnimation
+import com.pico.spatial.core.ecs.animation.TweenAnimation
 import com.pico.spatial.core.ecs.particle.ParticleBlendingMode
 import com.pico.spatial.core.ecs.particle.ParticleColorGradient
 import com.pico.spatial.core.ecs.particle.ParticleColorVaryingProperty
@@ -36,6 +41,7 @@ import com.pico.spatial.core.ecs.particle.ParticleFacingMode
 import com.pico.spatial.core.ecs.particle.ParticleFloatVaryingProperty
 import com.pico.spatial.core.ecs.particle.ParticleType
 import com.pico.spatial.core.ecs.particle.ParticleVaryingPropertyType
+import com.pico.spatial.core.ecs.resource.AnimationResource
 import com.pico.spatial.core.ecs.resource.AudioResource
 import com.pico.spatial.core.ecs.resource.BlendingMode
 import com.pico.spatial.core.ecs.resource.Material
@@ -47,6 +53,7 @@ import com.pico.spatial.core.ecs.resource.ShapeResource
 import com.pico.spatial.core.ecs.resource.TextureResource
 import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
+import com.pico.spatial.core.math.EulerAngles
 import com.pico.spatial.core.math.Quat
 import com.pico.spatial.core.math.Vector3
 import java.util.ArrayDeque
@@ -63,8 +70,8 @@ import kotlinx.coroutines.withContext
 
 /**
  * V3.0 VisionOS-grade spatial digital twin scene controller:
- * - Artist-sculpted PBR hardware .glb models preserved via Entity.clone(CloneOptions(true, true))
- * - Studio IBL reflections via EnvironmentLightingSettingsComponent(1.35f) + balanced key/rim rig
+ * - Artist-sculpted PBR hardware .glb models extracted once into globalized mesh/material trees and re-instanced per node
+ * - Neutral key + sky fill + azure rim directional light rig with a dynamic threat point light
  * - Minimalist dark-frosted glass halo stage (vision_halo_floor.png) + whisper-thin bezel ring
  * - Clean state halo rings under each hardware twin + razor-thin dual orbital containment shields
  * - Selective focal-only frosted 3D HUD nameplates (compromised / alert / isolated / selected / vault)
@@ -76,6 +83,14 @@ class TopologySceneController {
         private const val SCENE_SCALE = 0.215f
         private const val PEDESTAL_Y = -0.136f
         private const val ROOT_OFFSET_Y = 0.068f
+        private const val DECK_SPIN_PERIOD_S = 240f
+        private const val TURNTABLE_PERIOD_S = 23f
+        private const val SHIELD_OUTER_PERIOD_S = 11.5f
+        private const val SHIELD_INNER_PERIOD_S = 8.5f
+        private const val SELECTION_HALO_PERIOD_S = 6.2f
+        private const val THREAT_PACKET_PERIOD_S = 1.25f
+        private const val HEALTHY_PACKET_PERIOD_S = 3.25f
+        private const val FORECAST_ORB_PERIOD_S = 1.7f
 
         private val ARTIST_GLB_NAMES = listOf(
             "server_rack.glb",
@@ -173,6 +188,11 @@ class TopologySceneController {
     private val appliedEdgeMaterials = mutableMapOf<String, Material>()
     private var lastFocalKey: String? = null
     private var lastCalloutKey: String? = null
+    private val pulsingNodes = mutableMapOf<String, NodeState>()
+    private var lastForecastKey: String? = null
+    private var lastSelectionKey: String? = null
+    private var lastBillboardYaw = Float.NaN
+    private var lastRootPose: Triple<Float, Float, Float>? = null
 
     private val physicsMat by lazy {
         PhysicsMaterialResource().apply {
@@ -541,12 +561,9 @@ class TopologySceneController {
 
         val root = rootEntity ?: return
 
-        // Slow serene rotation of the minimalist frosted glass floor texture
-        holoDeckSurface?.let {
-            transformOf(it).setQuaternion(Quat(Vector3(0f, 1f, 0f), animPhase * 0.04f))
-        }
-
         val billboardYaw = Quat(Vector3(0f, 1f, 0f), -state.yawRadians)
+        val yawChanged = lastBillboardYaw != state.yawRadians
+        lastBillboardYaw = state.yawRadians
 
         for (node in snapshot.nodes) {
             nodeVisuals[node.id]?.let { vis ->
@@ -569,30 +586,29 @@ class TopologySceneController {
                         appliedNameplateKeys[node.id] = npKey
                         setEntityMaterial(np, getOrCreateNameplateMaterial(vis.node, node.state))
                     }
+                    val justShown = shouldShowNameplate && !np.selfEnabled
                     if (np.selfEnabled != shouldShowNameplate) {
                         np.enabled = shouldShowNameplate
                     }
-                    if (shouldShowNameplate) {
+                    if (shouldShowNameplate && (yawChanged || justShown)) {
                         transformOf(np).setQuaternion(billboardYaw)
                     }
                 }
 
                 // Gentle breathing emphasis on compromised/alert assets without distorting PBR proportions
-                if (node.state == NodeState.COMPROMISED || node.state == NodeState.ALERT) {
-                    val pulseScale = if (node.state == NodeState.COMPROMISED) {
-                        1.0f + 0.09f * sin(animPhase * 6.0f)
+                val atRisk = node.state == NodeState.COMPROMISED || node.state == NodeState.ALERT
+                if (atRisk && pulsingNodes[node.id] != node.state) {
+                    pulsingNodes[node.id] = node.state
+                    stopAnimations(vis.container)
+                    transformOf(vis.container).setScaleVector(Vector3(1f, 1f, 1f))
+                    if (node.state == NodeState.COMPROMISED) {
+                        pulseLoop(vis.container, amplitude = 0.09f, halfPeriodSec = 0.82f)
                     } else {
-                        1.0f + 0.05f * sin(animPhase * 4.0f)
+                        pulseLoop(vis.container, amplitude = 0.05f, halfPeriodSec = 1.22f)
                     }
-                    transformOf(vis.container).setScaleVector(Vector3(pulseScale, pulseScale, pulseScale))
-                } else {
-                    transformOf(vis.container).setScaleVector(Vector3(1.0f, 1.0f, 1.0f))
-                }
-
-                // Subtle turntable exhibition spin for hero vaults, drones, and perimeter dishes
-                if (vis.role == "crown_jewel" || vis.role == "decoy" || vis.role == "perimeter") {
-                    val spin = Quat(Vector3(0f, 1f, 0f), vis.baseYawRad + animPhase * 0.42f)
-                    transformOf(vis.modelGroup).setQuaternion(spin)
+                } else if (!atRisk && pulsingNodes.remove(node.id) != null) {
+                    stopAnimations(vis.container)
+                    transformOf(vis.container).setScaleVector(Vector3(1f, 1f, 1f))
                 }
             }
 
@@ -601,16 +617,6 @@ class TopologySceneController {
                 val active = (node.state == NodeState.ISOLATED)
                 if (rig.group.selfEnabled != active) {
                     rig.group.enabled = active
-                }
-                if (active) {
-                    transformOf(rig.outerOrbital).setQuaternion(
-                        (Quat(Vector3(0f, 1f, 0f), animPhase * 0.85f) *
-                            Quat(Vector3(1f, 0f, 0f), 0.56f)).normalize()
-                    )
-                    transformOf(rig.innerOrbital).setQuaternion(
-                        (Quat(Vector3(0f, 1f, 0f), -animPhase * 1.15f) *
-                            Quat(Vector3(0f, 0f, 1f), -0.68f)).normalize()
-                    )
                 }
             }
         }
@@ -681,68 +687,41 @@ class TopologySceneController {
             }
         }
 
-        if (forecastPair != null) {
-            val fromPos = nodeBasePositions[forecastPair.first]
-            val toPos = nodeBasePositions[forecastPair.second]
-            if (fromPos != null && toPos != null) {
-                val dx = toPos.x - fromPos.x
-                val dy = toPos.y - fromPos.y
-                val dz = toPos.z - fromPos.z
-                val len = sqrt(dx * dx + dy * dy + dz * dz)
-                if (len > 1e-4f) {
-                    val mid = Vector3((fromPos.x + toPos.x) * 0.5f, (fromPos.y + toPos.y) * 0.5f, (fromPos.z + toPos.z) * 0.5f)
-                    val dir = Vector3(dx / len, dy / len, dz / len)
-                    forecastArcEntity?.let { arc ->
-                        if (!arc.selfEnabled) arc.enabled = true
-                        transformOf(arc).apply {
-                            setPosition(mid)
-                            setQuaternion(quatFromUpTo(dir))
-                            setScaleVector(Vector3(1f, len, 1f))
-                        }
-                    }
-                    forecastOrbEntity?.let { orb ->
-                        if (!orb.selfEnabled) orb.enabled = true
-                        val t = (animPhase * 0.92f) % 1.0f
-                        transformOf(orb).setPosition(
-                            Vector3(
-                                fromPos.x + dx * t,
-                                fromPos.y + dy * t,
-                                fromPos.z + dz * t,
-                            )
-                        )
+        val forecastKey = forecastPair?.let { "${it.first}->${it.second}" }
+        if (forecastKey != lastForecastKey) {
+            lastForecastKey = forecastKey
+            val fromPos = forecastPair?.let { nodeBasePositions[it.first] }
+            val toPos = forecastPair?.let { nodeBasePositions[it.second] }
+            val len = if (fromPos != null && toPos != null) distance(fromPos, toPos) else 0f
+            if (fromPos != null && toPos != null && len > 1e-4f) {
+                val dir = Vector3((toPos.x - fromPos.x) / len, (toPos.y - fromPos.y) / len, (toPos.z - fromPos.z) / len)
+                forecastArcEntity?.let { arc ->
+                    if (!arc.selfEnabled) arc.enabled = true
+                    transformOf(arc).apply {
+                        setPosition(midpoint(fromPos, toPos))
+                        setQuaternion(quatFromUpTo(dir))
+                        setScaleVector(Vector3(1f, len, 1f))
                     }
                 }
+                forecastOrbEntity?.let { orb ->
+                    if (!orb.selfEnabled) orb.enabled = true
+                    stopAnimations(orb)
+                    travelLoop(orb, fromPos, toPos, FORECAST_ORB_PERIOD_S, 0f)
+                }
+            } else {
+                forecastArcEntity?.let { if (it.selfEnabled) it.enabled = false }
+                forecastOrbEntity?.let { orb ->
+                    if (orb.selfEnabled) orb.enabled = false
+                    stopAnimations(orb)
+                }
             }
-        } else {
-            forecastArcEntity?.let { if (it.selfEnabled) it.enabled = false }
-            forecastOrbEntity?.let { if (it.selfEnabled) it.enabled = false }
         }
 
-        trafficPackets.forEachIndexed { idx, pkt ->
+        trafficPackets.forEach { pkt ->
             val isThreat = (pkt.edge.from to pkt.edge.to) in activeEdgeSet
             if (pkt.threatOrbA.selfEnabled != isThreat) pkt.threatOrbA.enabled = isThreat
             if (pkt.threatOrbB.selfEnabled != isThreat) pkt.threatOrbB.enabled = isThreat
             if (pkt.healthyOrb.selfEnabled == isThreat) pkt.healthyOrb.enabled = !isThreat
-
-            val dx = pkt.toPos.x - pkt.fromPos.x
-            val dy = pkt.toPos.y - pkt.fromPos.y
-            val dz = pkt.toPos.z - pkt.fromPos.z
-
-            if (isThreat) {
-                val tA = (animPhase * 1.25f + idx * 0.23f) % 1.0f
-                val tB = (tA + 0.5f) % 1.0f
-                transformOf(pkt.threatOrbA).setPosition(
-                    Vector3(pkt.fromPos.x + dx * tA, pkt.fromPos.y + dy * tA, pkt.fromPos.z + dz * tA)
-                )
-                transformOf(pkt.threatOrbB).setPosition(
-                    Vector3(pkt.fromPos.x + dx * tB, pkt.fromPos.y + dy * tB, pkt.fromPos.z + dz * tB)
-                )
-            } else {
-                val tH = (animPhase * 0.48f + idx * 0.37f) % 1.0f
-                transformOf(pkt.healthyOrb).setPosition(
-                    Vector3(pkt.fromPos.x + dx * tH, pkt.fromPos.y + dy * tH, pkt.fromPos.z + dz * tH)
-                )
-            }
         }
 
         val selectedVis = snapshot.selectedNodeId?.let { nodeVisuals[it] }
@@ -750,13 +729,16 @@ class TopologySceneController {
         selectionHalo?.let { halo ->
             if (selectedPos != null && selectedVis != null) {
                 if (!halo.selfEnabled) halo.enabled = true
-                val r = selectedVis.radius * 1.32f
-                transformOf(halo).apply {
-                    setPosition(Vector3(selectedPos.x, selectedPos.y - selectedVis.radius * 0.68f, selectedPos.z))
-                    setQuaternion(Quat(Vector3(0f, 1f, 0f), animPhase * 1.6f))
-                    setScaleVector(Vector3(r, r, r))
+                if (lastSelectionKey != snapshot.selectedNodeId) {
+                    lastSelectionKey = snapshot.selectedNodeId
+                    val r = selectedVis.radius * 1.32f
+                    transformOf(halo).apply {
+                        setPosition(Vector3(selectedPos.x, selectedPos.y - selectedVis.radius * 0.68f, selectedPos.z))
+                        setScaleVector(Vector3(r, r, r))
+                    }
                 }
             } else {
+                lastSelectionKey = null
                 if (halo.selfEnabled) halo.enabled = false
             }
         }
@@ -801,12 +783,16 @@ class TopologySceneController {
             }
         }
 
-        val yawQuat = Quat(Vector3(0f, 1f, 0f), state.yawRadians)
-        val pitchQuat = Quat(Vector3(1f, 0f, 0f), state.pitchRadians)
-        transformOf(root).apply {
-            setPosition(Vector3(0f, ROOT_OFFSET_Y, 0f))
-            setQuaternion((yawQuat * pitchQuat).normalize())
-            setScaleVector(Vector3(state.zoomScale, state.zoomScale, state.zoomScale))
+        val rootPose = Triple(state.yawRadians, state.pitchRadians, state.zoomScale)
+        if (lastRootPose != rootPose) {
+            lastRootPose = rootPose
+            val yawQuat = Quat(Vector3(0f, 1f, 0f), state.yawRadians)
+            val pitchQuat = Quat(Vector3(1f, 0f, 0f), state.pitchRadians)
+            transformOf(root).apply {
+                setPosition(Vector3(0f, ROOT_OFFSET_Y, 0f))
+                setQuaternion((yawQuat * pitchQuat).normalize())
+                setScaleVector(Vector3(state.zoomScale, state.zoomScale, state.zoomScale))
+            }
         }
     }
 
@@ -834,6 +820,11 @@ class TopologySceneController {
         appliedEdgeMaterials.clear()
         lastFocalKey = null
         lastCalloutKey = null
+        pulsingNodes.clear()
+        lastForecastKey = null
+        lastSelectionKey = null
+        lastBillboardYaw = Float.NaN
+        lastRootPose = null
 
         audioResources.values.forEach { res -> runCatching { res.close() } }
         audioResources.clear()
@@ -875,6 +866,11 @@ class TopologySceneController {
         appliedEdgeMaterials.clear()
         lastFocalKey = null
         lastCalloutKey = null
+        pulsingNodes.clear()
+        lastForecastKey = null
+        lastSelectionKey = null
+        lastBillboardYaw = Float.NaN
+        lastRootPose = null
 
         totalGlbParts = 0
         val root = Entity().apply {
@@ -918,6 +914,7 @@ class TopologySceneController {
         }.also { root.addChild(it) }
 
         buildMinimalistHaloStage(root)
+        holoDeckSurface?.let { spinLoopY(it, 0f, DECK_SPIN_PERIOD_S) }
         buildParticlesAndAudio(root)
 
         for (node in nodes) {
@@ -932,6 +929,9 @@ class TopologySceneController {
             val visuals = buildArtistHardwareTwin(node, scaledPos, radius)
             root.addChild(visuals.container)
             nodeVisuals[node.id] = visuals
+            if (node.role == "crown_jewel" || node.role == "decoy" || node.role == "perimeter") {
+                spinLoopY(visuals.modelGroup, visuals.baseYawRad, TURNTABLE_PERIOD_S)
+            }
 
             // Whisper-thin elevation drop line & landing ring onto the frosted glass halo floor
             if (scaledPos.y > PEDESTAL_Y + 0.028f) {
@@ -962,14 +962,32 @@ class TopologySceneController {
             }
             val outerOrbital = ModelEntity(meshShieldOrbitalOuter, matShieldOrbitalOuter).apply {
                 setName("shield_outer:${node.id}")
-                transformOf(this).setScaleVector(Vector3(radius * 1.16f, radius * 1.16f, radius * 1.16f))
+                transformOf(this).apply {
+                    setQuaternion(Quat(Vector3(1f, 0f, 0f), 0.56f))
+                    setScaleVector(Vector3(radius * 1.16f, radius * 1.16f, radius * 1.16f))
+                }
             }
             val innerOrbital = ModelEntity(meshShieldOrbitalInner, matShieldOrbitalInner).apply {
                 setName("shield_inner:${node.id}")
-                transformOf(this).setScaleVector(Vector3(radius * 1.12f, radius * 1.12f, radius * 1.12f))
+                transformOf(this).apply {
+                    setQuaternion(Quat(Vector3(0f, 0f, 1f), -0.68f))
+                    setScaleVector(Vector3(radius * 1.12f, radius * 1.12f, radius * 1.12f))
+                }
             }
-            rigGroup.addChild(outerOrbital)
-            rigGroup.addChild(innerOrbital)
+            val outerSpin = Entity().apply {
+                setName("shield_outer_spin:${node.id}")
+                transformOf(this)
+                addChild(outerOrbital)
+            }
+            val innerSpin = Entity().apply {
+                setName("shield_inner_spin:${node.id}")
+                transformOf(this)
+                addChild(innerOrbital)
+            }
+            rigGroup.addChild(outerSpin)
+            rigGroup.addChild(innerSpin)
+            spinLoopY(outerSpin, 0f, SHIELD_OUTER_PERIOD_S)
+            spinLoopY(innerSpin, 0f, SHIELD_INNER_PERIOD_S, reverse = true)
             root.addChild(rigGroup)
             shieldRigs[node.id] = ShieldRig(rigGroup, outerOrbital, innerOrbital)
         }
@@ -1019,6 +1037,11 @@ class TopologySceneController {
             root.addChild(threatOrbB)
             root.addChild(healthyOrb)
             trafficPackets += TrafficPacket(edge, a, b, threatOrbA, threatOrbB, healthyOrb)
+            val idx = trafficPackets.size - 1
+            val threatOffset = (idx * 0.23f * THREAT_PACKET_PERIOD_S) % THREAT_PACKET_PERIOD_S
+            travelLoop(threatOrbA, a, b, THREAT_PACKET_PERIOD_S, threatOffset)
+            travelLoop(threatOrbB, a, b, THREAT_PACKET_PERIOD_S, (threatOffset + THREAT_PACKET_PERIOD_S * 0.5f) % THREAT_PACKET_PERIOD_S)
+            travelLoop(healthyOrb, a, b, HEALTHY_PACKET_PERIOD_S, (idx * 0.37f * HEALTHY_PACKET_PERIOD_S) % HEALTHY_PACKET_PERIOD_S)
         }
 
         forecastArcEntity = ModelEntity(meshForecastEdgeUnit, matEdgeForecast).apply {
@@ -1034,7 +1057,10 @@ class TopologySceneController {
         selectionHalo = ModelEntity(meshSelectionHalo, matSelectionHalo).apply {
             setName("selection_halo")
             enabled = false
-        }.also { root.addChild(it) }
+        }.also {
+            root.addChild(it)
+            spinLoopY(it, 0f, SELECTION_HALO_PERIOD_S)
+        }
 
         Log.i(TAG, "rebuildScene complete: scenario=$scenarioId rev=$assetRevision nodes=${nodeVisuals.size} glbParts=$totalGlbParts")
     }
@@ -1427,6 +1453,72 @@ class TopologySceneController {
             }
         }
     }
+
+    private fun playLoop(entity: Entity, animation: TweenAnimation) {
+        runCatching {
+            entity.playAnimation(AnimationResource.generateWithTweenAnimation(animation))
+        }.onFailure { exc -> Log.w(TAG, "Native tween failed on ${entity.getName()}", exc) }
+    }
+
+    private fun stopAnimations(entity: Entity) {
+        runCatching { entity.stopAllAnimations() }
+    }
+
+    private fun spinLoopY(entity: Entity, baseYaw: Float, periodSec: Float, reverse: Boolean = false) {
+        val baseDeg = EulerAngles.radianToDegree(baseYaw)
+        val sweepDeg = if (reverse) -360f else 360f
+        playLoop(
+            entity,
+            TweenAnimation.createTweenAnimation(
+                bindTarget = AnimationBindTarget.bindEulerAngles(),
+                from = EulerAngles(0f, baseDeg, 0f),
+                to = EulerAngles(0f, baseDeg + sweepDeg, 0f),
+                duration = periodSec,
+                repeatMode = RepeatMode.RESTART,
+                repeatCount = SpatialAnimation.INFINITE,
+            ),
+        )
+    }
+
+    private fun travelLoop(entity: Entity, from: Vector3, to: Vector3, periodSec: Float, offsetSec: Float) {
+        playLoop(
+            entity,
+            TweenAnimation.createTweenAnimation(
+                bindTarget = AnimationBindTarget.bindPosition(),
+                from = from,
+                to = to,
+                duration = periodSec,
+                repeatMode = RepeatMode.RESTART,
+                repeatCount = SpatialAnimation.INFINITE,
+                offset = offsetSec,
+            ),
+        )
+    }
+
+    private fun pulseLoop(entity: Entity, amplitude: Float, halfPeriodSec: Float) {
+        val peak = 1f + amplitude
+        playLoop(
+            entity,
+            TweenAnimation.createTweenAnimation(
+                bindTarget = AnimationBindTarget.bindScale(),
+                from = Vector3(1f, 1f, 1f),
+                to = Vector3(peak, peak, peak),
+                duration = halfPeriodSec,
+                repeatMode = RepeatMode.REVERSE,
+                repeatCount = SpatialAnimation.INFINITE,
+                easeType = EaseType.EASE_INOUT,
+            ),
+        )
+    }
+
+    private fun distance(a: Vector3, b: Vector3): Float {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val dz = b.z - a.z
+        return sqrt(dx * dx + dy * dy + dz * dz)
+    }
+
+    private fun midpoint(a: Vector3, b: Vector3) = Vector3((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f)
 
     private fun transformOf(entity: Entity): TransformComponent =
         entity.components[TransformComponent::class.java]

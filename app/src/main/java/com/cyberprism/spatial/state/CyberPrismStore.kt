@@ -23,6 +23,7 @@ data class CyberPrismUiState(
     val spatialAudioEnabled: Boolean = true,
     val challengeMode: Boolean = false,
     val waveCountdownSec: Int = 6,
+    val demoMode: Boolean = false,
 )
 
 /**
@@ -58,6 +59,7 @@ object CyberPrismStore {
             snapshot = snap,
             autoPlay = false,
             challengeMode = false,
+            demoMode = false,
             waveCountdownSec = CHALLENGE_WAVE_SECONDS,
         )
     }
@@ -89,6 +91,7 @@ object CyberPrismStore {
             snapshot = snap,
             autoPlay = false,
             challengeMode = false,
+            demoMode = false,
             waveCountdownSec = CHALLENGE_WAVE_SECONDS,
         )
     }
@@ -125,6 +128,7 @@ object CyberPrismStore {
         _uiState.value = _uiState.value.copy(
             autoPlay = nextAuto,
             challengeMode = if (nextAuto) false else _uiState.value.challengeMode,
+            demoMode = if (nextAuto) false else _uiState.value.demoMode,
         )
     }
 
@@ -148,6 +152,7 @@ object CyberPrismStore {
         _uiState.value = current.copy(
             snapshot = snap,
             autoPlay = false,
+            demoMode = false,
             challengeMode = true,
             waveCountdownSec = CHALLENGE_WAVE_SECONDS,
         )
@@ -178,6 +183,34 @@ object CyberPrismStore {
                 waveCountdownSec = CHALLENGE_WAVE_SECONDS,
             )
         }
+    }
+
+    @Synchronized
+    fun toggleDemoMode() {
+        val instance = engine ?: return
+        val current = _uiState.value
+        if (current.demoMode) {
+            _uiState.value = current.copy(demoMode = false)
+            return
+        }
+        _uiState.value = current.copy(
+            snapshot = instance.reset(),
+            autoPlay = false,
+            challengeMode = false,
+            demoMode = true,
+            waveCountdownSec = CHALLENGE_WAVE_SECONDS,
+        )
+    }
+
+    @Synchronized
+    fun demoTick() {
+        val instance = engine ?: return
+        if (!_uiState.value.demoMode) return
+        val snap = instance.autopilotStep()
+        _uiState.value = _uiState.value.copy(
+            snapshot = snap,
+            demoMode = snap.defenseReport == null,
+        )
     }
 
     @Synchronized

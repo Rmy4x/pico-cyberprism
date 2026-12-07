@@ -66,7 +66,7 @@ fun ControlDeckWindow() {
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "CyberPrism 控制台 V2",
+                    text = "CyberPrism 控制台 V3",
                     color = Color(0xFF38BDF8),
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
@@ -356,6 +356,25 @@ fun ControlDeckWindow() {
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
         )
+        Button(
+            onClick = {
+                audio.playSystem(SpatialSoundEffect.OpClick)
+                CyberPrismStore.toggleDemoMode()
+            },
+            size = ButtonDefaults.Small,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (uiState.demoMode) Color(0xFF6D28D9) else Color(0xFF312E81),
+                contentColor = Color.White,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                if (uiState.demoMode) "⏹ 停止路演演示" else "🎬 一键路演：AI 自动处置 → 预判布防 → 结案战报",
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

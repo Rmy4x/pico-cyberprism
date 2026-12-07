@@ -87,6 +87,68 @@ def _simulate_scenario(sc: dict, strategy: str) -> int:
     return health
 
 
+def _simulate_autopilot(sc: dict) -> tuple[int, int, int]:
+    """Mirror CyberPrismEngine.autopilotStep(): returns (final_health, compromised, actions)."""
+    health = int(sc["initial_health"])
+    states = {n["id"]: "HEALTHY" for n in sc["nodes"]}
+    pre_isolation: dict[str, str] = {}
+    threat_edges: set[tuple[str, str]] = set()
+    manual_shields: set[str] = set()
+    budget = int(sc.get("shield_budget", DEFAULT_SHIELD_BUDGET))
+    cooldowns = {cm["id"]: 0 for cm in sc["countermeasures"]}
+    steps = {s["step"]: s for s in sc["incident_steps"]}
+    current, actions = 0, 0
+
+    def drop_edges(nid: str) -> int:
+        before = len(threat_edges)
+        threat_edges.difference_update({e for e in threat_edges if nid in e})
+        return before - len(threat_edges)
+
+    while current < len(steps):
+        actions += 1
+        assert actions < 100, "autopilot did not terminate"
+        at_risk = {nid for nid, st in states.items() if st in AT_RISK}
+        cm = next((c for c in sc["countermeasures"]
+                   if cooldowns[c["id"]] <= 0 and any(t in at_risk for t in c["target_node_ids"])), None) if at_risk else None
+        if cm:
+            remediated = False
+            for nid in cm["target_node_ids"]:
+                cur = states[nid]
+                remediated |= cur in AT_RISK
+                if cur == "ISOLATED" and cm["effect_state"] == "HEALTHY":
+                    pre_isolation[nid] = "HEALTHY"
+                elif cur != "ISOLATED" and cm["effect_state"] == "ISOLATED":
+                    pre_isolation[nid] = cur
+                    states[nid] = "ISOLATED"
+                elif cur != "ISOLATED":
+                    states[nid] = cm["effect_state"]
+                remediated |= drop_edges(nid) > 0
+            if remediated:
+                health = max(0, min(100, health + int(cm["health_restore"])))
+            cooldowns[cm["id"]] = int(cm["cooldown_steps"])
+            continue
+        nxt = steps.get(current + 1)
+        if nxt and current >= 1 and len(manual_shields) < budget \
+                and states[nxt["target_id"]] != "ISOLATED" and states[nxt["source_id"]] != "ISOLATED":
+            tgt = nxt["target_id"]
+            pre_isolation[tgt] = states[tgt]
+            manual_shields.add(tgt)
+            states[tgt] = "ISOLATED"
+            if drop_edges(tgt) > 0:
+                health = max(0, min(100, health + 6))
+            continue
+        for k in cooldowns:
+            cooldowns[k] = max(0, cooldowns[k] - 1)
+        current += 1
+        st = steps[current]
+        if states[st["target_id"]] != "ISOLATED" and states[st["source_id"]] != "ISOLATED":
+            states[st["target_id"]] = st["new_state"]
+            threat_edges.add((st["source_id"], st["target_id"]))
+            health = max(0, min(100, health + int(st["health_delta"])))
+    compromised = sum(1 for st in states.values() if st == "COMPROMISED")
+    return health, compromised, actions
+
+
 def verify_scenarios() -> None:
     assert SCENARIOS_PATH.exists(), f"Missing {SCENARIOS_PATH}"
     data = json.loads(SCENARIOS_PATH.read_text(encoding="utf-8"))
@@ -124,9 +186,12 @@ def verify_scenarios() -> None:
         assert unmanaged_health < 60, f"{sid}: unmanaged incident too mild ({unmanaged_health})"
         assert defended_health >= 80, f"{sid}: countermeasures insufficient ({defended_health})"
         assert shielded_health >= 85, f"{sid}: perfect forecasting cannot reach S ({shielded_health})"
+        demo_health, demo_compromised, demo_actions = _simulate_autopilot(sc)
+        assert demo_health >= 85 and demo_compromised == 0, f"{sid}: roadshow autopilot misses S ({demo_health}%)"
         print(
             f"[PASS] Scenario '{sid}': {len(nodes)} nodes, {len(sc['edges'])} edges | "
-            f"unmanaged={unmanaged_health}% vs countermeasures={defended_health}% vs shields={shielded_health}%"
+            f"unmanaged={unmanaged_health}% vs countermeasures={defended_health}% vs shields={shielded_health}% | "
+            f"roadshow S in {demo_actions} actions"
         )
 
 

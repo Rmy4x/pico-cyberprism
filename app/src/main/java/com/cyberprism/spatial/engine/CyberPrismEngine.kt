@@ -357,6 +357,31 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
         return before - activeThreatEdges.size
     }
 
+    /**
+     * Roadshow autopilot: performs exactly one defender decision per call, in priority order:
+     * remediate an at-risk node with a ready countermeasure, pre-shield the forecast target
+     * (after the first breach lands, within budget), otherwise advance the attack by one step.
+     */
+    fun autopilotStep(): SimulationSnapshot {
+        if (currentStep >= activeScenario.incidentSteps.size) return snapshot()
+        val atRisk = nodeStates.filterValues { it == NodeState.ALERT || it == NodeState.COMPROMISED }.keys
+        if (atRisk.isNotEmpty()) {
+            activeScenario.countermeasures
+                .firstOrNull { cm -> (cooldowns[cm.id] ?: 0) <= 0 && cm.targetNodeIds.any { it in atRisk } }
+                ?.let { return applyCountermeasure(it.id) }
+        }
+        val next = activeScenario.incidentSteps.firstOrNull { it.step == currentStep + 1 }
+        if (next != null &&
+            currentStep >= 1 &&
+            manualShields.size < activeScenario.shieldBudget &&
+            nodeStates[next.targetId] != NodeState.ISOLATED &&
+            nodeStates[next.sourceId] != NodeState.ISOLATED
+        ) {
+            return isolateNode(next.targetId)
+        }
+        return stepForward()
+    }
+
     fun isolateNode(nodeId: String): SimulationSnapshot {
         if (!nodeStates.containsKey(nodeId)) return snapshot()
         selectedNodeId = nodeId

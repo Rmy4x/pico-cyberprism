@@ -15,7 +15,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,7 +44,14 @@ import com.pico.spatial.ui.platform.LocalAudioEffectPlayer
 import com.pico.spatial.ui.platform.Material as PanelMaterial
 import com.pico.spatial.ui.platform.SpatialSoundEffect
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
+import com.pico.spatial.core.container.SpatialViewEntityManager
+import com.pico.spatial.core.ecs.Entity
 import kotlinx.coroutines.delay
+
+private class SceneFrameHandles {
+    var content: SpatialViewEntityManager? = null
+    var callout: Entity? = null
+}
 
 @Composable
 fun HomeVolume() {
@@ -53,9 +59,9 @@ fun HomeVolume() {
     val audio = LocalAudioEffectPlayer.current
     val spatialNavigator = LocalSpatialNavigator.current
     val uiState by CyberPrismStore.uiState.collectAsState()
-    var animPhase by remember { mutableFloatStateOf(0f) }
     var assetsVersion by remember { mutableIntStateOf(0) }
     val sceneController = remember { TopologySceneController() }
+    val frame = remember { SceneFrameHandles() }
 
     LaunchedEffect(Unit) {
         CyberPrismStore.ensureInitialized(context)
@@ -85,20 +91,27 @@ fun HomeVolume() {
         }
     }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(220L)
-            animPhase = (animPhase + 0.14f) % 1000f
+    LaunchedEffect(uiState.demoMode, uiState.snapshot?.scenarioId) {
+        while (uiState.demoMode) {
+            delay(2600L)
+            CyberPrismStore.demoTick()
+        }
+    }
+
+    LaunchedEffect(uiState, assetsVersion) {
+        frame.content?.let { content ->
+            sceneController.sync(content, uiState, frame.callout, 0f, assetsVersion)
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            frame.content = null
+            frame.callout = null
             sceneController.dispose()
         }
     }
 
-    val framePhase = animPhase
     val snapshot = uiState.snapshot
     val selectedNode = snapshot?.nodes?.firstOrNull { it.id == snapshot.selectedNodeId }
     val activeScenario = uiState.activeScenario
@@ -226,10 +239,14 @@ fun HomeVolume() {
                 }
             },
             initial = { content, attachments ->
-                sceneController.sync(content, uiState, attachments.entity("selected_callout"), framePhase, assetsVersion)
+                frame.content = content
+                frame.callout = attachments.entity("selected_callout")
+                sceneController.sync(content, uiState, frame.callout, 0f, assetsVersion)
             },
             update = { content, attachments ->
-                sceneController.sync(content, uiState, attachments.entity("selected_callout"), framePhase, assetsVersion)
+                frame.content = content
+                frame.callout = attachments.entity("selected_callout")
+                sceneController.sync(content, uiState, frame.callout, 0f, assetsVersion)
             },
         )
 
@@ -265,6 +282,22 @@ fun HomeVolume() {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (uiState.demoMode) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF4C1D95).copy(alpha = 0.72f))
+                            .border(1.dp, Color(0xFFA78BFA), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "🎬 路演演示中",
+                            color = Color(0xFFEDE9FE),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
                 if (uiState.challengeMode) {
                     Box(
                         modifier = Modifier
