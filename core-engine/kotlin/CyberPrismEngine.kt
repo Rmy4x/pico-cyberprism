@@ -34,6 +34,20 @@ data class TopologyEdge(
     val activeThreat: Boolean = false,
 )
 
+data class FallbackStep(
+    val sourceId: String,
+    val targetId: String,
+    val newState: NodeState,
+    val healthDelta: Int,
+    val audioCue: String,
+    val copilotZh: String,
+    val copilotEn: String,
+    val mitreId: String = "",
+    val forensicLog: String = "",
+    val plainZh: String = "",
+    val tipZh: String = "",
+)
+
 data class IncidentStep(
     val step: Int,
     val sourceId: String,
@@ -47,6 +61,7 @@ data class IncidentStep(
     val forensicLog: String = "",
     val plainZh: String = "",
     val tipZh: String = "",
+    val fallback: FallbackStep? = null,
 )
 
 data class Countermeasure(
@@ -76,6 +91,8 @@ data class StepOutcome(
     val blockedAtId: String?,
     val plainZh: String,
     val tipZh: String,
+    val rerouted: Boolean = false,
+    val finalTargetId: String = targetId,
 )
 
 data class SpatialAudioCue(
@@ -290,40 +307,119 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             val mitreSuffix = if (stepSpec.mitreId.isNotBlank()) " (${stepSpec.mitreId})" else ""
             val blockedAtSource = blockedAtId != stepSpec.targetId
             val targetLabel = activeScenario.nodes.firstOrNull { it.id == stepSpec.targetId }?.label ?: stepSpec.targetId
-            lastAudioCue = SpatialAudioCue(
-                cueType = "SHIELD_LOCK",
-                emitterPos = activeScenario.nodes.firstOrNull { it.id == blockedAtId }?.pos ?: targetPos,
-                intensity = 0.88f,
-                seq = ++audioCueSeq,
-                targetNodeId = blockedAtId,
-            )
-            insights += CopilotInsight(
-                step = currentStep,
-                severity = "DEFENSE",
-                messageZh = if (blockedAtSource) {
-                    "源头封堵成功！节点 [$blockedAtId] 隔离盾切断了发往 [${stepSpec.targetId}] 的横向移动$mitreSuffix。"
+            val fb = stepSpec.fallback
+            if (fb == null) {
+                lastAudioCue = SpatialAudioCue(
+                    cueType = "SHIELD_LOCK",
+                    emitterPos = activeScenario.nodes.firstOrNull { it.id == blockedAtId }?.pos ?: targetPos,
+                    intensity = 0.88f,
+                    seq = ++audioCueSeq,
+                    targetNodeId = blockedAtId,
+                )
+                insights += CopilotInsight(
+                    step = currentStep,
+                    severity = "DEFENSE",
+                    messageZh = if (blockedAtSource) {
+                        "源头封堵成功！节点 [$blockedAtId] 隔离盾切断了发往 [${stepSpec.targetId}] 的横向移动$mitreSuffix。"
+                    } else {
+                        "预判拦截成功！节点 [${stepSpec.targetId}] 隔离盾提前阻断了针对下一跳的攻击$mitreSuffix。"
+                    },
+                    messageEn = if (blockedAtSource) {
+                        "Source contained! Shield on [$blockedAtId] cut lateral movement toward [${stepSpec.targetId}]$mitreSuffix."
+                    } else {
+                        "Proactive interception! Shield on [${stepSpec.targetId}] blocked incoming attack$mitreSuffix."
+                    },
+                    mitreId = stepSpec.mitreId,
+                    forensicLog = "BLOCKED ${stepSpec.sourceId} -> ${stepSpec.targetId} by ZERO_TRUST_SHIELD@$blockedAtId",
+                    plainZh = "拦住了！[$targetLabel] 的隔离盾挡下了这一步。",
+                    tipZh = stepSpec.tipZh,
+                )
+                stepOutcomes += StepOutcome(
+                    step = currentStep,
+                    sourceId = stepSpec.sourceId,
+                    targetId = stepSpec.targetId,
+                    landed = false,
+                    blockedAtId = blockedAtId,
+                    plainZh = stepSpec.plainZh.ifBlank { stepSpec.copilotZh },
+                    tipZh = stepSpec.tipZh,
+                )
+            } else {
+                val fbBlockedAtId = when {
+                    nodeStates[fb.targetId] == NodeState.ISOLATED -> fb.targetId
+                    nodeStates[fb.sourceId] == NodeState.ISOLATED -> fb.sourceId
+                    else -> null
+                }
+                val fbTargetPos = activeScenario.nodes.firstOrNull { it.id == fb.targetId }?.pos ?: targetPos
+                val fbTargetLabel = activeScenario.nodes.firstOrNull { it.id == fb.targetId }?.label ?: fb.targetId
+                if (fbBlockedAtId == null) {
+                    combo = 0
+                    nodeStates[fb.targetId] = fb.newState
+                    activeThreatEdges += (fb.sourceId to fb.targetId)
+                    healthScore = (healthScore + fb.healthDelta).coerceIn(0, 100)
+                    lastAudioCue = SpatialAudioCue(
+                        cueType = fb.audioCue,
+                        emitterPos = fbTargetPos,
+                        intensity = if (fb.newState == NodeState.COMPROMISED) 1.0f else 0.78f,
+                        seq = ++audioCueSeq,
+                        targetNodeId = fb.targetId,
+                    )
+                    insights += CopilotInsight(
+                        step = currentStep,
+                        severity = if (fb.newState == NodeState.COMPROMISED) "HIGH" else "WARN",
+                        messageZh = fb.copilotZh.ifBlank { "黑客被挡住了，转攻 $fbTargetLabel！" },
+                        messageEn = fb.copilotEn.ifBlank { "Primary blocked! Attacker rerouted to ${fb.targetId}." },
+                        mitreId = fb.mitreId.ifBlank { stepSpec.mitreId },
+                        forensicLog = fb.forensicLog,
+                        plainZh = fb.plainZh.ifBlank { "黑客被挡住了，转攻 $fbTargetLabel！" },
+                        tipZh = fb.tipZh.ifBlank { stepSpec.tipZh },
+                    )
+                    stepOutcomes += StepOutcome(
+                        step = currentStep,
+                        sourceId = stepSpec.sourceId,
+                        targetId = stepSpec.targetId,
+                        landed = true,
+                        blockedAtId = blockedAtId,
+                        plainZh = fb.plainZh.ifBlank { fb.copilotZh },
+                        tipZh = fb.tipZh.ifBlank { stepSpec.tipZh },
+                        rerouted = true,
+                        finalTargetId = fb.targetId,
+                    )
                 } else {
-                    "预判拦截成功！节点 [${stepSpec.targetId}] 隔离盾提前阻断了针对下一跳的攻击$mitreSuffix。"
-                },
-                messageEn = if (blockedAtSource) {
-                    "Source contained! Shield on [$blockedAtId] cut lateral movement toward [${stepSpec.targetId}]$mitreSuffix."
-                } else {
-                    "Proactive interception! Shield on [${stepSpec.targetId}] blocked incoming attack$mitreSuffix."
-                },
-                mitreId = stepSpec.mitreId,
-                forensicLog = "BLOCKED ${stepSpec.sourceId} -> ${stepSpec.targetId} by ZERO_TRUST_SHIELD@$blockedAtId",
-                plainZh = "拦住了！[$targetLabel] 的隔离盾挡下了这一步。",
-                tipZh = stepSpec.tipZh,
-            )
-            stepOutcomes += StepOutcome(
-                step = currentStep,
-                sourceId = stepSpec.sourceId,
-                targetId = stepSpec.targetId,
-                landed = false,
-                blockedAtId = blockedAtId,
-                plainZh = stepSpec.plainZh.ifBlank { stepSpec.copilotZh },
-                tipZh = stepSpec.tipZh,
-            )
+                    threatsMitigated += 1
+                    proactiveInterceptions += 1
+                    combo += 1
+                    if (combo > maxCombo) maxCombo = combo
+                    val fbEmitPos = activeScenario.nodes.firstOrNull { it.id == fbBlockedAtId }?.pos ?: fbTargetPos
+                    lastAudioCue = SpatialAudioCue(
+                        cueType = "SHIELD_LOCK",
+                        emitterPos = fbEmitPos,
+                        intensity = 0.92f,
+                        seq = ++audioCueSeq,
+                        targetNodeId = fbBlockedAtId,
+                    )
+                    insights += CopilotInsight(
+                        step = currentStep,
+                        severity = "DEFENSE",
+                        messageZh = "双重预判拦截！主路线 [$targetLabel] 与备用路线 [$fbTargetLabel] 均被零信任隔离盾封堵$mitreSuffix。",
+                        messageEn = "Double interception! Both [${stepSpec.targetId}] and fallback [${fb.targetId}] cut off$mitreSuffix.",
+                        mitreId = fb.mitreId.ifBlank { stepSpec.mitreId },
+                        forensicLog = "BLOCKED_DOUBLE ${stepSpec.targetId} & ${fb.targetId} by ZERO_TRUST_SHIELD",
+                        plainZh = "双重拦住！[$targetLabel] 和 [$fbTargetLabel] 的隔离盾彻底挡死了黑客的反击！",
+                        tipZh = fb.tipZh.ifBlank { stepSpec.tipZh },
+                    )
+                    stepOutcomes += StepOutcome(
+                        step = currentStep,
+                        sourceId = stepSpec.sourceId,
+                        targetId = stepSpec.targetId,
+                        landed = false,
+                        blockedAtId = fbBlockedAtId,
+                        plainZh = fb.plainZh.ifBlank { stepSpec.plainZh },
+                        tipZh = fb.tipZh.ifBlank { stepSpec.tipZh },
+                        rerouted = true,
+                        finalTargetId = fb.targetId,
+                    )
+                }
+            }
         }
         return snapshot()
     }
@@ -450,13 +546,40 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
                 ?.let { return applyCountermeasure(it.id) }
         }
         val next = activeScenario.incidentSteps.firstOrNull { it.step == currentStep + 1 }
-        if (next != null &&
-            currentStep >= 1 &&
-            manualShields.size < activeScenario.shieldBudget &&
-            nodeStates[next.targetId] != NodeState.ISOLATED &&
-            nodeStates[next.sourceId] != NodeState.ISOLATED
-        ) {
-            return isolateNode(next.targetId)
+        if (next != null && currentStep >= 1) {
+            val primaryBlocked = nodeStates[next.targetId] == NodeState.ISOLATED ||
+                nodeStates[next.sourceId] == NodeState.ISOLATED
+            val fb = next.fallback
+            val fbUnblocked = fb != null &&
+                nodeStates[fb.targetId] != NodeState.ISOLATED &&
+                nodeStates[fb.sourceId] != NodeState.ISOLATED
+            val neededTarget = when {
+                !primaryBlocked -> next.targetId
+                fbUnblocked -> fb!!.targetId
+                else -> null
+            }
+            if (neededTarget != null) {
+                if (manualShields.size < activeScenario.shieldBudget) {
+                    return isolateNode(neededTarget)
+                }
+                val futureNodes = buildSet {
+                    activeScenario.incidentSteps.filter { it.step > currentStep }.forEach { st ->
+                        add(st.sourceId)
+                        add(st.targetId)
+                        st.fallback?.let {
+                            add(it.sourceId)
+                            add(it.targetId)
+                        }
+                    }
+                }
+                val stale = manualShields.firstOrNull { nid ->
+                    nid !in futureNodes && preIsolationStates[nid] == NodeState.HEALTHY
+                }
+                if (stale != null) {
+                    selectedNodeId = stale
+                    return isolateOrRestoreSelected()
+                }
+            }
         }
         return stepForward()
     }
@@ -636,6 +759,23 @@ object ScenarioLoader {
         }
     }
 
+    private fun parseFallback(obj: JSONObject?): FallbackStep? {
+        if (obj == null) return null
+        return FallbackStep(
+            sourceId = obj.getString("source_id"),
+            targetId = obj.getString("target_id"),
+            newState = NodeState.valueOf(obj.getString("new_state")),
+            healthDelta = obj.getInt("health_delta"),
+            audioCue = obj.getString("audio_cue"),
+            copilotZh = obj.getString("copilot_zh"),
+            copilotEn = obj.getString("copilot_en"),
+            mitreId = obj.optString("mitre_id", ""),
+            forensicLog = obj.optString("forensic_log", ""),
+            plainZh = obj.optString("plain_zh", ""),
+            tipZh = obj.optString("tip_zh", ""),
+        )
+    }
+
     private fun parseSteps(arr: JSONArray): List<IncidentStep> = buildList {
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
@@ -653,6 +793,7 @@ object ScenarioLoader {
                     forensicLog = o.optString("forensic_log", ""),
                     plainZh = o.optString("plain_zh", ""),
                     tipZh = o.optString("tip_zh", ""),
+                    fallback = parseFallback(o.optJSONObject("fallback")),
                 )
             )
         }

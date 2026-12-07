@@ -216,7 +216,20 @@
           "copilot_zh": "攻击者以摄像头为跳板登录路由器管理后台，已获得全屋设备视野。",
           "copilot_en": "Attacker pivoted from the camera into the router admin panel.",
           "plain_zh": "黑客把摄像头当跳板，登进了路由器后台（管理密码也没改过）。现在家里每台设备他都看得见。",
-          "tip_zh": "路由器管理密码和 Wi-Fi 密码分开设、设复杂；固件有更新要及时升级。"
+          "tip_zh": "路由器管理密码和 Wi-Fi 密码分开设、设复杂；固件有更新要及时升级。",
+          "fallback": {
+            "source_id": "camera",
+            "target_id": "tv",
+            "new_state": "ALERT",
+            "health_delta": -10,
+            "audio_cue": "BREACH_PULSE",
+            "mitre_id": "T1210 内网服务探测",
+            "forensic_log": "DLNA/SSDP 192.168.1.24 -> SmartTV cast port :8008 unauthorized probe",
+            "copilot_zh": "黑客被挡住了，转攻客厅智能电视！正在试探投屏与远程调试端口。",
+            "copilot_en": "Primary route blocked! Attacker pivoted to Living Room Smart TV via casting ports.",
+            "plain_zh": "路由器挡住了！黑客转头钻进了客厅智能电视，想从投屏功能找突破口。",
+            "tip_zh": "智能电视也是联网电脑：关掉不用的投屏和远程调试，系统记得更新。"
+          }
         },
         {
           "step": 3,
@@ -244,7 +257,20 @@
           "copilot_zh": "攻击者使用复用的密码登录门锁 App，正在请求远程开锁！",
           "copilot_en": "Attacker reused the stolen password to log into the smart-lock app and requested a remote unlock!",
           "plain_zh": "爸爸的门锁 App 用的是同一个密码——黑客登进去了，他可以远程打开你家的门！",
-          "tip_zh": "不同 App 不要用同一个密码；门锁 App 开启登录提醒，用不到的远程开锁就关掉。"
+          "tip_zh": "不同 App 不要用同一个密码；门锁 App 开启登录提醒，用不到的远程开锁就关掉。",
+          "fallback": {
+            "source_id": "phone",
+            "target_id": "laptop",
+            "new_state": "COMPROMISED",
+            "health_delta": -16,
+            "audio_cue": "CRITICAL_SIREN",
+            "mitre_id": "T1566 钓鱼木马投递",
+            "forensic_log": "MSG phone -> laptop URL game-cheat-setup.exe [executed]",
+            "copilot_zh": "黑客被挡住了，转攻孩子的电脑！通过聊天链接投递伪装“游戏外挂”木马。",
+            "copilot_en": "Smart lock defended! Attacker pivoted to Kid's Laptop with a trojanized game cheat link.",
+            "plain_zh": "门锁守住了！黑客转而用爸爸的手机给孩子电脑发了个“游戏外挂”下载链接。",
+            "tip_zh": "来路不明的“外挂”“破解版”最容易带木马，下载软件只走官方渠道。"
+          }
         },
         {
           "step": 5,
@@ -899,7 +925,20 @@
           "copilot_zh": "App Cluster 正在尝试枚举 IAM 令牌，需立即吊销会话并启用零信任微隔离。",
           "copilot_en": "App Cluster enumerating IAM tokens; revoke sessions and enforce micro-segmentation.",
           "plain_zh": "黑客在服务器里翻到了登录令牌，正冒充员工去敲身份认证系统的门。",
-          "tip_zh": "令牌设置短有效期，发现异常一键吊销；关键系统开启多因素认证。"
+          "tip_zh": "令牌设置短有效期，发现异常一键吊销；关键系统开启多因素认证。",
+          "fallback": {
+            "source_id": "app_cluster",
+            "target_id": "jumpbox",
+            "new_state": "ALERT",
+            "health_delta": -12,
+            "audio_cue": "IDENTITY_WARN",
+            "mitre_id": "T1021.004 SSH 横向爆破",
+            "forensic_log": "SSH/22 app-cluster-7d9 -> ops-jumpbox failed password burst x180",
+            "copilot_zh": "黑客被挡住了，转攻运维跳板机！正在尝试爆破 Ops Jumpbox 的 SSH 口令。",
+            "copilot_en": "IAM blocked! Attacker rerouted to brute-force SSH on Ops Jumpbox.",
+            "plain_zh": "身份系统挡住了！黑客改去试运维跳板机的 SSH 密码。",
+            "tip_zh": "跳板机只允许密钥登录、限制来源地址，并记录所有操作。"
+          }
         },
         {
           "step": 4,

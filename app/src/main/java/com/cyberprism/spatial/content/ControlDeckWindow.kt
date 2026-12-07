@@ -362,6 +362,38 @@ fun ControlDeckWindow() {
                         color = Color(0xFF99F6E4),
                         fontSize = 11.sp,
                     )
+                    val fbQuick = forecast.fallback
+                    if (fbQuick != null) {
+                        val fbSrc = snapshot.nodes.firstOrNull { it.id == fbQuick.sourceId }
+                        val fbTgt = snapshot.nodes.firstOrNull { it.id == fbQuick.targetId }
+                        val fbShielded = fbTgt?.state == NodeState.ISOLATED || fbSrc?.state == NodeState.ISOLATED
+                        if (!fbShielded && !shieldsFull) {
+                            Button(
+                                onClick = {
+                                    audio.playSystem(SpatialSoundEffect.StateSuccess)
+                                    CyberPrismStore.isolateNode(fbQuick.targetId)
+                                },
+                                size = ButtonDefaults.Small,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF0F766E),
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text(
+                                    "🛡 补防备用目标 ${fbTgt?.label ?: fbQuick.targetId} (${snapshot.activeShields}/${snapshot.shieldBudget})",
+                                    fontSize = 11.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+                forecast.fallback?.let { fb ->
+                    val fbTgtLabel = snapshot.nodes.firstOrNull { it.id == fb.targetId }?.label ?: fb.targetId
+                    Text(
+                        text = "⚠ 被挡住时，黑客可能改攻：$fbTgtLabel",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp,
+                    )
                 }
             }
         }
@@ -520,7 +552,12 @@ fun ControlDeckWindow() {
                     )
                     for (outcome in snapshot.stepOutcomes) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            val badge = if (outcome.landed) "❌ 失守" else "✅ 拦住了"
+                            val badge = when {
+                                outcome.rerouted && outcome.landed -> "❌ 失守(换路)"
+                                outcome.rerouted && !outcome.landed -> "✅ 双重拦住"
+                                outcome.landed -> "❌ 失守"
+                                else -> "✅ 拦住了"
+                            }
                             val badgeColor = if (outcome.landed) Color(0xFFFCA5A5) else Color(0xFF5EEAD4)
                             Text(
                                 text = "$badge · 第${outcome.step}步  ${outcome.plainZh}",

@@ -106,7 +106,7 @@ fun HomeVolume() {
 
     LaunchedEffect(uiState.snapshot?.stepOutcomes?.size, uiState.snapshot?.scenarioId) {
         val outcomes = uiState.snapshot?.stepOutcomes
-        if (!outcomes.isNullOrEmpty() && !outcomes.last().landed) {
+        if (!outcomes.isNullOrEmpty() && (!outcomes.last().landed || outcomes.last().rerouted)) {
             delay(600L)
             sceneController.hideBlockBurst()
             delay(450L)

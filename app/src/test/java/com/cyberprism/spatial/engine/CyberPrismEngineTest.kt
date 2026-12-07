@@ -302,8 +302,8 @@ class CyberPrismEngineTest {
         val tipCount = Regex("\"tip_zh\"\\s*:\\s*\"[^\"]+\"").findAll(raw).count()
         val plainCount = Regex("\"plain_zh\"\\s*:\\s*\"[^\"]+\"").findAll(raw).count()
         val quizCount = Regex("\"quiz\"\\s*:\\s*\\{").findAll(raw).count()
-        assertEquals(18, tipCount)
-        assertEquals(34, plainCount)
+        assertEquals(21, tipCount)
+        assertEquals(37, plainCount)
         assertEquals(4, quizCount)
     }
 
@@ -372,5 +372,78 @@ class CyberPrismEngineTest {
         assertEquals(1, s4.combo)
         assertEquals(2, s4.maxCombo)
         assertEquals(2, s4.defenseReport?.maxCombo)
+    }
+
+    private fun fallbackFixture(): ScenarioSpec {
+        val base = fixtureScenarios().first()
+        val extraNodes = base.nodes + TopologyNode("decoy", "Decoy", "decoy", Vec3(0f, 0.2f, 0.2f), 2)
+        val fb = FallbackStep(
+            sourceId = "edge",
+            targetId = "decoy",
+            newState = NodeState.ALERT,
+            healthDelta = -10,
+            audioCue = "BREACH_PULSE",
+            copilotZh = "主路被挡，转攻 Decoy！",
+            copilotEn = "Rerouted to Decoy!",
+            plainZh = "换路钻进 Decoy",
+            tipZh = "备用路径也需要设防",
+        )
+        val step1WithFb = base.incidentSteps[0].copy(fallback = fb)
+        return base.copy(
+            nodes = extraNodes,
+            incidentSteps = listOf(step1WithFb, base.incidentSteps[1]),
+        )
+    }
+
+    @Test
+    fun fallbackLandsWhenPrimaryBlocked() {
+        val engine = CyberPrismEngine(listOf(fallbackFixture()))
+        engine.isolateNode("web")
+        val snap = engine.stepForward()
+
+        assertEquals(NodeState.ALERT, stateOf(snap, "decoy"))
+        assertEquals(90, snap.healthScore)
+        assertEquals(1, snap.proactiveInterceptions)
+        assertEquals(0, snap.combo)
+        assertEquals(1, snap.maxCombo)
+        assertEquals(1, snap.stepOutcomes.size)
+        val outcome = snap.stepOutcomes[0]
+        assertTrue(outcome.landed)
+        assertTrue(outcome.rerouted)
+        assertEquals("decoy", outcome.finalTargetId)
+        assertEquals("web", outcome.blockedAtId)
+    }
+
+    @Test
+    fun fallbackBlockedCountsTwoInterceptions() {
+        val engine = CyberPrismEngine(listOf(fallbackFixture()))
+        engine.isolateNode("web")
+        engine.isolateNode("decoy")
+        val snap = engine.stepForward()
+
+        assertEquals(NodeState.ISOLATED, stateOf(snap, "decoy"))
+        assertEquals(100, snap.healthScore)
+        assertEquals(2, snap.proactiveInterceptions)
+        assertEquals(2, snap.combo)
+        assertEquals(2, snap.maxCombo)
+        val outcome = snap.stepOutcomes[0]
+        assertFalse(outcome.landed)
+        assertTrue(outcome.rerouted)
+        assertEquals("decoy", outcome.finalTargetId)
+    }
+
+    @Test
+    fun noFallbackKeepsOldBehaviour() {
+        val engine = CyberPrismEngine(fixtureScenarios())
+        engine.isolateNode("web")
+        val snap = engine.stepForward()
+
+        assertEquals(100, snap.healthScore)
+        assertEquals(1, snap.proactiveInterceptions)
+        assertEquals(1, snap.combo)
+        val outcome = snap.stepOutcomes[0]
+        assertFalse(outcome.landed)
+        assertFalse(outcome.rerouted)
+        assertEquals("web", outcome.finalTargetId)
     }
 }

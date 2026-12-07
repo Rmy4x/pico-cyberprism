@@ -904,40 +904,58 @@ class TopologySceneController {
             val outcome = outcomes.last()
             val from = hackerAvatarPos ?: hackerEntryPos ?: hoverPosForNode(outcome.sourceId) ?: Vector3(0f, 0.16f, -0.12f)
             val srcHover = hoverPosForNode(outcome.sourceId) ?: from
-            val tgtHover = hoverPosForNode(outcome.targetId) ?: from
+            val primaryHover = hoverPosForNode(outcome.targetId) ?: from
+            val finalHover = hoverPosForNode(outcome.finalTargetId) ?: primaryHover
             val exitNow = hasReport && !lastHadReport
             if (exitNow) {
                 lastHadReport = true
                 handledReportInStep = true
             }
 
-            if (outcome.landed) {
-                nodeVisuals[outcome.targetId]?.let { playNodeShake(it.shakeGroup) }
-                if (avatar != null) {
-                    avatar.enabled = true
-                    if (exitNow) {
-                        val flyRes = getOrCreateFlyResource(from, tgtHover, HACKER_FLY_DURATION_S, EaseType.EASE_INOUT)
-                        val exitRes = getOrCreateFlyResource(tgtHover, HACKER_EXIT_POS, HACKER_FLY_DURATION_S, EaseType.EASE_IN)
-                        playSequence(avatar, "seq:${vecKey(from)}>${vecKey(tgtHover)}>exit", listOf(flyRes, exitRes))
-                        hackerAvatarPos = HACKER_EXIT_POS
-                    } else {
-                        flyOnce(avatar, from, tgtHover, HACKER_FLY_DURATION_S, EaseType.EASE_INOUT)
-                        hackerAvatarPos = tgtHover
-                    }
-                }
-            } else {
+            if (!outcome.landed || outcome.rerouted) {
                 val blockNodeId = outcome.blockedAtId ?: outcome.targetId
                 val blockPos = nodeBasePositions[blockNodeId]
-                val blockHover = hoverPosForNode(blockNodeId) ?: tgtHover
                 shieldRigs[blockNodeId]?.let { playShieldRebound(it.group) }
                 if (blockPos != null) {
                     blockBurstParticleEntity?.let { p ->
                         transformOf(p).setPosition(blockPos)
                         p.enabled = true
                     }
-                    val popText = if (snapshot.combo >= 2) "连击 ×${snapshot.combo}！" else "拦截！+150"
+                    val popText = if (snapshot.combo >= 2 && !outcome.landed) "连击 ×${snapshot.combo}！" else "拦截！+150"
                     triggerFloatingPopup(blockPos, popText, billboardYaw)
                 }
+            }
+
+            if (outcome.landed) {
+                nodeVisuals[outcome.finalTargetId]?.let { playNodeShake(it.shakeGroup) }
+                if (avatar != null) {
+                    avatar.enabled = true
+                    if (outcome.rerouted) {
+                        val bouncePt = lerpVec(from, primaryHover, 0.6f)
+                        val outRes = getOrCreateFlyResource(from, bouncePt, 0.50f, EaseType.EASE_OUT)
+                        val rerouteRes = getOrCreateFlyResource(bouncePt, finalHover, 0.70f, EaseType.EASE_INOUT)
+                        val seqList = mutableListOf(outRes, rerouteRes)
+                        val seqKey = StringBuilder("reroute:${vecKey(from)}>${vecKey(bouncePt)}>${vecKey(finalHover)}")
+                        if (exitNow) {
+                            seqList += getOrCreateFlyResource(finalHover, HACKER_EXIT_POS, HACKER_FLY_DURATION_S, EaseType.EASE_IN)
+                            seqKey.append(">exit")
+                            hackerAvatarPos = HACKER_EXIT_POS
+                        } else {
+                            hackerAvatarPos = finalHover
+                        }
+                        playSequence(avatar, seqKey.toString(), seqList)
+                    } else if (exitNow) {
+                        val flyRes = getOrCreateFlyResource(from, finalHover, HACKER_FLY_DURATION_S, EaseType.EASE_INOUT)
+                        val exitRes = getOrCreateFlyResource(finalHover, HACKER_EXIT_POS, HACKER_FLY_DURATION_S, EaseType.EASE_IN)
+                        playSequence(avatar, "seq:${vecKey(from)}>${vecKey(finalHover)}>exit", listOf(flyRes, exitRes))
+                        hackerAvatarPos = HACKER_EXIT_POS
+                    } else {
+                        flyOnce(avatar, from, finalHover, HACKER_FLY_DURATION_S, EaseType.EASE_INOUT)
+                        hackerAvatarPos = finalHover
+                    }
+                }
+            } else {
+                val blockHover = hoverPosForNode(outcome.blockedAtId ?: outcome.targetId) ?: finalHover
                 if (avatar != null) {
                     avatar.enabled = true
                     val bouncePt = lerpVec(from, blockHover, 0.6f)

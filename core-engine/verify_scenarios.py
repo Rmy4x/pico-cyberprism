@@ -76,6 +76,13 @@ def _simulate_scenario(sc: dict, strategy: str) -> int:
             states[target] = step["new_state"]
             threat_edges.add((src, target))
             health = clamp(health + int(step["health_delta"]))
+        elif step.get("fallback"):
+            fb = step["fallback"]
+            fb_src, fb_tgt = fb["source_id"], fb["target_id"]
+            if states[fb_tgt] != "ISOLATED" and states[fb_src] != "ISOLATED":
+                states[fb_tgt] = fb["new_state"]
+                threat_edges.add((fb_src, fb_tgt))
+                health = clamp(health + int(fb["health_delta"]))
 
         if strategy == "countermeasures":
             at_risk = {nid for nid, st in states.items() if st in AT_RISK}
@@ -128,15 +135,32 @@ def _simulate_autopilot(sc: dict) -> tuple[int, int, int]:
             cooldowns[cm["id"]] = int(cm["cooldown_steps"])
             continue
         nxt = steps.get(current + 1)
-        if nxt and current >= 1 and len(manual_shields) < budget \
-                and states[nxt["target_id"]] != "ISOLATED" and states[nxt["source_id"]] != "ISOLATED":
-            tgt = nxt["target_id"]
-            pre_isolation[tgt] = states[tgt]
-            manual_shields.add(tgt)
-            states[tgt] = "ISOLATED"
-            if drop_edges(tgt) > 0:
-                health = max(0, min(100, health + 6))
-            continue
+        if nxt and current >= 1:
+            prim_blocked = states[nxt["target_id"]] == "ISOLATED" or states[nxt["source_id"]] == "ISOLATED"
+            fb = nxt.get("fallback")
+            fb_unblocked = fb is not None and states[fb["target_id"]] != "ISOLATED" and states[fb["source_id"]] != "ISOLATED"
+            needed = nxt["target_id"] if not prim_blocked else (fb["target_id"] if fb_unblocked else None)
+            if needed is not None:
+                if len(manual_shields) < budget:
+                    pre_isolation[needed] = states[needed]
+                    manual_shields.add(needed)
+                    states[needed] = "ISOLATED"
+                    if drop_edges(needed) > 0:
+                        health = max(0, min(100, health + 6))
+                    continue
+                future_nodes: set[str] = set()
+                for snum, fst in steps.items():
+                    if snum > current:
+                        future_nodes.add(fst["source_id"])
+                        future_nodes.add(fst["target_id"])
+                        if fst.get("fallback"):
+                            future_nodes.add(fst["fallback"]["source_id"])
+                            future_nodes.add(fst["fallback"]["target_id"])
+                stale = next((nid for nid in manual_shields if nid not in future_nodes and pre_isolation.get(nid) == "HEALTHY"), None)
+                if stale is not None:
+                    states[stale] = pre_isolation.pop(stale, "HEALTHY")
+                    manual_shields.remove(stale)
+                    continue
         for k in cooldowns:
             cooldowns[k] = max(0, cooldowns[k] - 1)
         current += 1
@@ -145,6 +169,12 @@ def _simulate_autopilot(sc: dict) -> tuple[int, int, int]:
             states[st["target_id"]] = st["new_state"]
             threat_edges.add((st["source_id"], st["target_id"]))
             health = max(0, min(100, health + int(st["health_delta"])))
+        elif st.get("fallback"):
+            fb = st["fallback"]
+            if states[fb["target_id"]] != "ISOLATED" and states[fb["source_id"]] != "ISOLATED":
+                states[fb["target_id"]] = fb["new_state"]
+                threat_edges.add((fb["source_id"], fb["target_id"]))
+                health = max(0, min(100, health + int(fb["health_delta"])))
     compromised = sum(1 for st in states.values() if st == "COMPROMISED")
     return health, compromised, actions
 
@@ -181,6 +211,13 @@ def verify_scenarios() -> None:
             assert step["copilot_zh"] and step["copilot_en"]
             assert str(step.get("plain_zh", "")).strip(), f"{sid}/step {step['step']}: missing plain_zh"
             assert str(step.get("tip_zh", "")).strip(), f"{sid}/step {step['step']}: missing tip_zh"
+            if "fallback" in step and step["fallback"] is not None:
+                fb = step["fallback"]
+                assert fb["source_id"] in node_set and fb["target_id"] in node_set, f"{sid}: invalid fallback {fb}"
+                assert fb["new_state"] in {"ALERT", "COMPROMISED", "ISOLATED", "HEALTHY"}
+                assert fb["copilot_zh"] and fb["copilot_en"]
+                assert str(fb.get("plain_zh", "")).strip(), f"{sid}/step {step['step']} fallback: missing plain_zh"
+                assert str(fb.get("tip_zh", "")).strip(), f"{sid}/step {step['step']} fallback: missing tip_zh"
 
         for cm in sc["countermeasures"]:
             assert all(nid in node_set for nid in cm["target_node_ids"]), f"{sid}: invalid cm target {cm}"
