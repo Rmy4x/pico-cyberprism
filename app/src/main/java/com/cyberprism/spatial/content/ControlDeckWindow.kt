@@ -57,9 +57,9 @@ fun ControlDeckWindow() {
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xEE0B1220), RoundedCornerShape(24.dp))
-            .padding(20.dp)
+            .padding(16.dp)
             .verticalScroll(scroll),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -528,94 +528,7 @@ fun ControlDeckWindow() {
             }
         }
 
-        // Level Selector
-        val recommendedId = uiState.scenarios.firstOrNull {
-            (uiState.progress[it.id]?.bestStars ?: 0) == 0
-        }?.id
-        Text(
-            text = "关卡 (${uiState.scenarios.size})",
-            color = Color(0xFFE2E8F0),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (sc in uiState.scenarios) {
-                val isSelected = sc.id == activeScenario?.id
-                val isRecommended = sc.id == recommendedId
-                val prog = uiState.progress[sc.id] ?: LevelProgress()
-                val cardBg = if (isSelected) Color(0xFF162A45) else Color(0xFF111B2E)
-                val borderCol = when {
-                    isSelected -> Color(0xFF38BDF8)
-                    isRecommended -> Color(0xFFFBBF24)
-                    else -> Color(0xFF24334D)
-                }
-                val bestText = if (prog.bestStars > 0) {
-                    "★".repeat(prog.bestStars) + "☆".repeat(3 - prog.bestStars) + " 最佳"
-                } else {
-                    "未通关"
-                }
-                val quizBadge = if (prog.quizPassed) " · ✓ 测验" else ""
-                val diffPart = if (sc.difficultyZh.isNotBlank()) " · ${sc.difficultyZh}" else ""
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(cardBg)
-                        .border(if (isSelected || isRecommended) 1.5.dp else 1.dp, borderCol, RoundedCornerShape(14.dp))
-                        .clickable {
-                            audio.playSystem(SpatialSoundEffect.StateSelected)
-                            CyberPrismStore.selectScenario(sc.id)
-                        }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "第 ${sc.level} 关 · ${sc.titleZh}",
-                            color = if (isSelected) Color(0xFF7DD3FC) else Color(0xFFF1F5F9),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (isRecommended) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xFF78350F))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    text = "推荐",
-                                    color = Color(0xFFFDE68A),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        text = "$bestText$quizBadge$diffPart · ${sc.nodes.size}节点",
-                        color = Color(0xFFCBD5E1),
-                        fontSize = 11.sp,
-                    )
-                    Text(
-                        text = sc.descriptionZh,
-                        color = Color(0xFF94A3B8),
-                        fontSize = 11.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-
-        // Playback & Challenge Controls
+        // Playback & Challenge Controls (kept above level list so roadshow / step / expert toggle stay above fold)
         val stepText = if (snapshot != null) {
             "步骤 ${snapshot.currentStep} / ${snapshot.totalSteps}"
         } else {
@@ -711,26 +624,6 @@ fun ControlDeckWindow() {
             }
         }
 
-        Button(
-            onClick = {
-                audio.playSystem(SpatialSoundEffect.StateSuccess)
-                CyberPrismStore.isolateOrRestoreSelected()
-            },
-            size = ButtonDefaults.Small,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Color(0xFF1D4ED8),
-                contentColor = Color.White,
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            val actionLabel = if (selectedNode?.state == NodeState.ISOLATED) {
-                "解隔 ${selectedNode.label}"
-            } else {
-                "隔离选中节点 (${snapshot?.activeShields ?: 0}/${snapshot?.shieldBudget ?: 0})"
-            }
-            Text(actionLabel, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -780,6 +673,113 @@ fun ControlDeckWindow() {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+
+        // Level Selector
+        val recommendedId = uiState.scenarios.firstOrNull {
+            (uiState.progress[it.id]?.bestStars ?: 0) == 0
+        }?.id
+        Text(
+            text = "关卡 (${uiState.scenarios.size})",
+            color = Color(0xFFE2E8F0),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (sc in uiState.scenarios) {
+                val isSelected = sc.id == activeScenario?.id
+                val isRecommended = sc.id == recommendedId
+                val prog = uiState.progress[sc.id] ?: LevelProgress()
+                val cardBg = if (isSelected) Color(0xFF162A45) else Color(0xFF111B2E)
+                val borderCol = when {
+                    isSelected -> Color(0xFF38BDF8)
+                    isRecommended -> Color(0xFFFBBF24)
+                    else -> Color(0xFF24334D)
+                }
+                val bestText = if (prog.bestStars > 0) {
+                    "★".repeat(prog.bestStars) + "☆".repeat(3 - prog.bestStars) + " 最佳"
+                } else {
+                    "未通关"
+                }
+                val quizBadge = if (prog.quizPassed) " · ✓ 测验" else ""
+                val diffPart = if (sc.difficultyZh.isNotBlank()) " · ${sc.difficultyZh}" else ""
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cardBg)
+                        .border(if (isSelected || isRecommended) 1.5.dp else 1.dp, borderCol, RoundedCornerShape(12.dp))
+                        .clickable {
+                            audio.playSystem(SpatialSoundEffect.StateSelected)
+                            CyberPrismStore.selectScenario(sc.id)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "第 ${sc.level} 关 · ${sc.titleZh}",
+                            color = if (isSelected) Color(0xFF7DD3FC) else Color(0xFFF1F5F9),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (isRecommended) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFF78350F))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = "推荐",
+                                    color = Color(0xFFFDE68A),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "$bestText$quizBadge$diffPart · ${sc.nodes.size}节点",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 11.sp,
+                    )
+                    Text(
+                        text = sc.descriptionZh,
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        Button(
+            onClick = {
+                audio.playSystem(SpatialSoundEffect.StateSuccess)
+                CyberPrismStore.isolateOrRestoreSelected()
+            },
+            size = ButtonDefaults.Small,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF1D4ED8),
+                contentColor = Color.White,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            val actionLabel = if (selectedNode?.state == NodeState.ISOLATED) {
+                "解隔 ${selectedNode.label}"
+            } else {
+                "隔离选中节点 (${snapshot?.activeShields ?: 0}/${snapshot?.shieldBudget ?: 0})"
+            }
+            Text(actionLabel, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
         // Countermeasures
