@@ -16,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,6 +54,7 @@ fun HomeVolume() {
     val spatialNavigator = LocalSpatialNavigator.current
     val uiState by CyberPrismStore.uiState.collectAsState()
     var animPhase by remember { mutableFloatStateOf(0f) }
+    var assetsVersion by remember { mutableIntStateOf(0) }
     val sceneController = remember { TopologySceneController() }
 
     LaunchedEffect(Unit) {
@@ -64,6 +66,8 @@ fun HomeVolume() {
     }
 
     LaunchedEffect(Unit) {
+        sceneController.preloadAssets(context)
+        assetsVersion += 1
         sceneController.preloadAudioResources()
     }
 
@@ -222,10 +226,10 @@ fun HomeVolume() {
                 }
             },
             initial = { content, attachments ->
-                sceneController.sync(content, uiState, attachments.entity("selected_callout"), framePhase)
+                sceneController.sync(content, uiState, attachments.entity("selected_callout"), framePhase, assetsVersion)
             },
             update = { content, attachments ->
-                sceneController.sync(content, uiState, attachments.entity("selected_callout"), framePhase)
+                sceneController.sync(content, uiState, attachments.entity("selected_callout"), framePhase, assetsVersion)
             },
         )
 
@@ -244,7 +248,7 @@ fun HomeVolume() {
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "CyberPrism 灵境哨兵 V2 · 全息网络战靶场",
+                    text = "CyberPrism 灵境哨兵 V2.1 · 全息网络战靶场",
                     color = Color(0xFF38BDF8),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,

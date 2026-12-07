@@ -1,7 +1,14 @@
 package com.cyberprism.spatial.ecs
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.util.Log
 import com.cyberprism.spatial.engine.NodeState
 import com.cyberprism.spatial.engine.TopologyEdge
 import com.cyberprism.spatial.engine.TopologyNode
@@ -15,6 +22,7 @@ import com.pico.spatial.core.ecs.InteractableComponent
 import com.pico.spatial.core.ecs.LoadType
 import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.ModelEntity
+import com.pico.spatial.core.ecs.ModelFormat
 import com.pico.spatial.core.ecs.ObjectAudioComponent
 import com.pico.spatial.core.ecs.ParticleComponent
 import com.pico.spatial.core.ecs.PointLightComponent
@@ -31,46 +39,76 @@ import com.pico.spatial.core.ecs.particle.ParticleVaryingPropertyType
 import com.pico.spatial.core.ecs.resource.AudioResource
 import com.pico.spatial.core.ecs.resource.BlendingMode
 import com.pico.spatial.core.ecs.resource.Material
+import com.pico.spatial.core.ecs.resource.MaterialCullingMode
 import com.pico.spatial.core.ecs.resource.MeshResource
 import com.pico.spatial.core.ecs.resource.PhysicallyBasedMaterial
 import com.pico.spatial.core.ecs.resource.PhysicsMaterialResource
+import com.pico.spatial.core.ecs.resource.PolygonFillMode
 import com.pico.spatial.core.ecs.resource.ShapeResource
 import com.pico.spatial.core.ecs.resource.TextureResource
 import com.pico.spatial.core.ecs.resource.UnlitMaterial
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.Quat
 import com.pico.spatial.core.math.Vector3
+import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.acos
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 /**
- * Manages the procedural V2.0 3D cyber-topology scene graph inside PICO SpatialView:
- * multi-part PBR cyber architecture, horizontal multi-tier holographic radar pedestal,
- * dynamic point lighting, GPU particles, predictive next-hop forecast laser,
- * and native ObjectAudioComponent 3D spatial audio.
+ * V2.1 spatial holographic topology engine:
+ * - Sculpted multi-part .glb cyber-hardware architecture (server racks, quantum vaults, citadels, bastions, decoys)
+ * - Dark-obsidian octagonal holo-table with 1024x1024 crisp HUD compass radar deck
+ * - Geodesic wireframe additive energy shields (zero milky occlusion)
+ * - Floating 3D HUD node nameplates with live state badges and port labels
+ * - Native PICO GPU particles, dynamic point lighting, and HRTF ObjectAudioComponent
  */
 class TopologySceneController {
     companion object {
-        private const val SCENE_SCALE = 0.235f
-        private const val PEDESTAL_Y = -0.168f
+        private const val TAG = "CyberPrism3D"
+        private const val SCENE_SCALE = 0.192f
+        private const val PEDESTAL_Y = -0.140f
+        private const val ROOT_OFFSET_Y = 0.020f
+
+        private val GLB_ASSET_NAMES = listOf(
+            "holo_stage_frame.glb",
+            "holo_stage_glow.glb",
+            "holo_deck_quad.glb",
+            "nameplate_quad.glb",
+            "geodesic_cage.glb",
+            "server_chassis.glb",
+            "server_glow.glb",
+            "vault_chassis.glb",
+            "vault_glow.glb",
+            "identity_chassis.glb",
+            "identity_glow.glb",
+            "bastion_chassis.glb",
+            "bastion_glow.glb",
+            "decoy_chassis.glb",
+            "decoy_glow.glb",
+        )
     }
 
     private data class NodeVisuals(
+        val node: TopologyNode,
         val container: Entity,
         val role: String,
         val statusCore: ModelEntity,
-        val statusAccent: ModelEntity?,
+        val nameplateEntity: ModelEntity?,
+        val radius: Float,
     )
 
     private data class ShieldRig(
         val group: Entity,
+        val cage: ModelEntity,
         val ringA: ModelEntity,
-        val ringB: ModelEntity,
     )
 
     private data class TrafficPacket(
@@ -84,9 +122,9 @@ class TopologySceneController {
 
     private var rootEntity: Entity? = null
     private var builtScenarioId: String? = null
+    private var builtAssetRevision: Int = -1
     private var selectionHalo: ModelEntity? = null
-    private var pedestalOuterRing: ModelEntity? = null
-    private var pedestalInnerRing: ModelEntity? = null
+    private var holoDeckSurface: ModelEntity? = null
     private var dynamicThreatLight: Entity? = null
     private var threatParticleEntity: Entity? = null
     private var ambientParticleEntity: Entity? = null
@@ -101,13 +139,21 @@ class TopologySceneController {
     private val edgeEntities = mutableListOf<Pair<TopologyEdge, ModelEntity>>()
     private val trafficPackets = mutableListOf<TrafficPacket>()
 
+    private val glbMeshes = ConcurrentHashMap<String, MeshResource>()
+    @Volatile private var holoDeckTexture: TextureResource? = null
+    @Volatile private var assetsInitialized = false
+    @Volatile private var loadedAssetRevision = 0
+
     private var glowTexture: TextureResource? = null
     private val audioResources = ConcurrentHashMap<String, AudioResource>()
     @Volatile private var audioInitialized = false
     private var lastPlayedAudioSeq = -1L
     private var lastAudioPlayTimeMs = 0L
 
+    private val nameplateTextures = mutableMapOf<String, TextureResource>()
+    private val nameplateMaterials = mutableMapOf<String, UnlitMaterial>()
     private val appliedNodeMaterials = mutableMapOf<String, Material>()
+    private val appliedNameplateKeys = mutableMapOf<String, String>()
     private val appliedEdgeMaterials = mutableMapOf<String, Material>()
     private var lastFocalKey: String? = null
     private var lastCalloutKey: String? = null
@@ -118,198 +164,299 @@ class TopologySceneController {
         }
     }
 
-    // Globally cached primitive meshes (zero synchronous MeshResource IPC during scenario switches)
-    private val meshPedestalDisc by lazy { MeshResource.createCylinder(height = 0.0025f, radius = 0.264f).apply { runCatching { toGlobal() } } }
-    private val meshPedestalOuter by lazy { MeshResource.createTorus(outerRingRadius = 0.272f, innerRingRadius = 0.264f).apply { runCatching { toGlobal() } } }
-    private val meshPedestalInner by lazy { MeshResource.createTorus(outerRingRadius = 0.174f, innerRingRadius = 0.168f).apply { runCatching { toGlobal() } } }
-    private val meshAxisX by lazy { MeshResource.createBox(Vector3(0.51f, 0.0018f, 0.0022f)).apply { runCatching { toGlobal() } } }
-    private val meshAxisZ by lazy { MeshResource.createBox(Vector3(0.0022f, 0.0018f, 0.51f)).apply { runCatching { toGlobal() } } }
-    private val meshEdgeUnit by lazy { MeshResource.createCylinder(height = 1.0f, radius = 0.0036f).apply { runCatching { toGlobal() } } }
-    private val meshForecastEdgeUnit by lazy { MeshResource.createCylinder(height = 1.0f, radius = 0.0046f).apply { runCatching { toGlobal() } } }
-    private val meshTetherUnit by lazy { MeshResource.createCylinder(height = 1.0f, radius = 0.0012f).apply { runCatching { toGlobal() } } }
-    private val meshThreatOrbA by lazy { MeshResource.createSphere(radius = 0.0105f).apply { runCatching { toGlobal() } } }
-    private val meshThreatOrbB by lazy { MeshResource.createSphere(radius = 0.0085f).apply { runCatching { toGlobal() } } }
-    private val meshHealthyOrb by lazy { MeshResource.createSphere(radius = 0.0052f).apply { runCatching { toGlobal() } } }
-    private val meshForecastOrb by lazy { MeshResource.createSphere(radius = 0.0115f).apply { runCatching { toGlobal() } } }
-    private val meshSelectionHalo by lazy { MeshResource.createTorus(outerRingRadius = 0.056f, innerRingRadius = 0.049f).apply { runCatching { toGlobal() } } }
+    // Fallback cached primitive meshes (zero synchronous IPC on switches)
+    private val meshFallbackOuterRing by lazy { MeshResource.createTorus(outerRingRadius = 0.232f, innerRingRadius = 0.224f).apply { runCatching { toGlobal() } } }
+    private val meshFallbackInnerRing by lazy { MeshResource.createTorus(outerRingRadius = 0.145f, innerRingRadius = 0.140f).apply { runCatching { toGlobal() } } }
+    private val meshFallbackDisc by lazy { MeshResource.createCylinder(height = 0.002f, radius = 0.222f).apply { runCatching { toGlobal() } } }
+    private val meshEdgeUnit by lazy { MeshResource.createCylinder(height = 1.0f, radius = 0.0014f).apply { runCatching { toGlobal() } } }
+    private val meshThreatEdgeUnit by lazy { MeshResource.createCylinder(height = 1.0f, radius = 0.0024f).apply { runCatching { toGlobal() } } }
+    private val meshForecastEdgeUnit by lazy { MeshResource.createCylinder(height = 1.0f, radius = 0.0022f).apply { runCatching { toGlobal() } } }
+    private val meshTetherUnit by lazy { MeshResource.createCylinder(height = 1.0f, radius = 0.00055f).apply { runCatching { toGlobal() } } }
+    private val meshAnchorPad by lazy { MeshResource.createCylinder(height = 0.0018f, radius = 0.0075f).apply { runCatching { toGlobal() } } }
+    private val meshThreatOrbA by lazy { MeshResource.createSphere(radius = 0.0085f).apply { runCatching { toGlobal() } } }
+    private val meshThreatOrbB by lazy { MeshResource.createSphere(radius = 0.0068f).apply { runCatching { toGlobal() } } }
+    private val meshHealthyOrb by lazy { MeshResource.createSphere(radius = 0.0042f).apply { runCatching { toGlobal() } } }
+    private val meshForecastOrb by lazy { MeshResource.createSphere(radius = 0.0095f).apply { runCatching { toGlobal() } } }
+    private val meshSelectionHalo by lazy { MeshResource.createTorus(outerRingRadius = 0.044f, innerRingRadius = 0.039f).apply { runCatching { toGlobal() } } }
     private val meshUnitSphere by lazy { MeshResource.createSphere(radius = 1.0f).apply { runCatching { toGlobal() } } }
-    private val meshUnitCylinder by lazy { MeshResource.createCylinder(height = 1.0f, radius = 1.0f).apply { runCatching { toGlobal() } } }
-    private val meshUnitCone by lazy { MeshResource.createCone(height = 1.0f, radius = 1.0f).apply { runCatching { toGlobal() } } }
     private val meshUnitBoxBase by lazy { MeshResource.createBox(Vector3(1.0f, 1.0f, 1.0f), 0.14f).apply { runCatching { toGlobal() } } }
-    private val meshUnitBoxCore by lazy { MeshResource.createBox(Vector3(1.0f, 1.0f, 1.0f), 0.22f).apply { runCatching { toGlobal() } } }
-    private val meshUnitTorusAccent by lazy { MeshResource.createTorus(outerRingRadius = 1.24f, innerRingRadius = 1.10f).apply { runCatching { toGlobal() } } }
-    private val meshUnitShieldOuter by lazy { MeshResource.createTorus(outerRingRadius = 1.80f, innerRingRadius = 1.66f).apply { runCatching { toGlobal() } } }
-    private val meshUnitShieldInner by lazy { MeshResource.createTorus(outerRingRadius = 1.64f, innerRingRadius = 1.52f).apply { runCatching { toGlobal() } } }
+    private val meshUnitShieldOrbital by lazy { MeshResource.createTorus(outerRingRadius = 1.48f, innerRingRadius = 1.43f).apply { runCatching { toGlobal() } } }
 
-    private val matChassisDark by lazy {
+    // Sculpted obsidian metallic hardware materials
+    private val matChassisObsidian by lazy {
         PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.08f, 0.13f, 0.22f, 1.0f))
-            setEmissiveColor(Color4(0.01f, 0.03f, 0.07f, 1.0f))
-            setMetallic(0.80f)
-            setRoughness(0.24f)
+            setBaseColor(Color4(0.055f, 0.088f, 0.148f, 1.0f))
+            setEmissiveColor(Color4(0.006f, 0.014f, 0.028f, 1.0f))
+            setMetallic(0.88f)
+            setRoughness(0.22f)
             toGlobal()
         }
     }
 
+    private val matStageObsidian by lazy {
+        PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
+            setBaseColor(Color4(0.045f, 0.072f, 0.125f, 1.0f))
+            setEmissiveColor(Color4(0.004f, 0.010f, 0.022f, 1.0f))
+            setMetallic(0.90f)
+            setRoughness(0.20f)
+            toGlobal()
+        }
+    }
+
+    private val matStageTrimGlow by lazy {
+        UnlitMaterial.create(BlendingMode.ADD).apply {
+            setBaseColor(Color4(0.08f, 0.82f, 0.98f, 1.0f))
+            setDepthWrite(false)
+            toGlobal()
+        }
+    }
+
+    private val matHoloDeckSurface by lazy {
+        UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            setBaseColor(Color4(1.0f, 1.0f, 1.0f, 1.0f))
+            setCullingMode(MaterialCullingMode.NONE)
+            setDepthWrite(false)
+            holoDeckTexture?.let { setBaseColorTexture(it) }
+            toGlobal()
+        }
+    }
+
+    private val matStageFallbackDark by lazy {
+        PhysicallyBasedMaterial.create(BlendingMode.TRANSPARENT).apply {
+            setBaseColor(Color4(0.02f, 0.05f, 0.10f, 1.0f))
+            setEmissiveColor(Color4(0.01f, 0.06f, 0.12f, 1.0f))
+            setOpacity(0.68f)
+            setMetallic(0.35f)
+            setRoughness(0.20f)
+            toGlobal()
+        }
+    }
+
+    // Vivid high-contrast node state glow materials
     private val matHealthyCyan by lazy {
         PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.10f, 0.90f, 0.82f, 1.0f))
-            setEmissiveColor(Color4(0.06f, 0.44f, 0.40f, 1.0f))
-            setMetallic(0.25f)
-            setRoughness(0.26f)
+            setBaseColor(Color4(0.06f, 0.96f, 0.86f, 1.0f))
+            setEmissiveColor(Color4(0.04f, 0.72f, 0.65f, 1.0f))
+            setMetallic(0.28f)
+            setRoughness(0.22f)
             toGlobal()
         }
     }
 
     private val matHealthyCrownGold by lazy {
         PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.98f, 0.80f, 0.24f, 1.0f))
-            setEmissiveColor(Color4(0.42f, 0.28f, 0.04f, 1.0f))
-            setMetallic(0.55f)
-            setRoughness(0.20f)
+            setBaseColor(Color4(1.0f, 0.82f, 0.24f, 1.0f))
+            setEmissiveColor(Color4(0.72f, 0.50f, 0.06f, 1.0f))
+            setMetallic(0.42f)
+            setRoughness(0.18f)
             toGlobal()
         }
     }
 
     private val matHealthyDecoyViolet by lazy {
         PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.68f, 0.36f, 0.98f, 1.0f))
-            setEmissiveColor(Color4(0.32f, 0.14f, 0.56f, 1.0f))
+            setBaseColor(Color4(0.74f, 0.34f, 1.0f, 1.0f))
+            setEmissiveColor(Color4(0.52f, 0.18f, 0.88f, 1.0f))
             setMetallic(0.30f)
-            setRoughness(0.25f)
+            setRoughness(0.22f)
             toGlobal()
         }
     }
 
     private val matAlert by lazy {
         PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(1.0f, 0.69f, 0.12f, 1.0f))
-            setEmissiveColor(Color4(0.55f, 0.32f, 0.02f, 1.0f))
-            setMetallic(0.20f)
-            setRoughness(0.28f)
+            setBaseColor(Color4(1.0f, 0.68f, 0.10f, 1.0f))
+            setEmissiveColor(Color4(0.86f, 0.48f, 0.04f, 1.0f))
+            setMetallic(0.22f)
+            setRoughness(0.24f)
             toGlobal()
         }
     }
 
     private val matCompromised by lazy {
         PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(1.0f, 0.20f, 0.34f, 1.0f))
-            setEmissiveColor(Color4(0.90f, 0.08f, 0.20f, 1.0f))
+            setBaseColor(Color4(1.0f, 0.14f, 0.28f, 1.0f))
+            setEmissiveColor(Color4(1.0f, 0.10f, 0.22f, 1.0f))
             setMetallic(0.18f)
-            setRoughness(0.22f)
+            setRoughness(0.20f)
             toGlobal()
         }
     }
 
     private val matIsolated by lazy {
         PhysicallyBasedMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.22f, 0.56f, 0.99f, 1.0f))
-            setEmissiveColor(Color4(0.14f, 0.42f, 0.82f, 1.0f))
-            setMetallic(0.45f)
+            setBaseColor(Color4(0.18f, 0.80f, 1.0f, 1.0f))
+            setEmissiveColor(Color4(0.14f, 0.66f, 0.98f, 1.0f))
+            setMetallic(0.32f)
             setRoughness(0.20f)
             toGlobal()
         }
     }
 
-    private val matShieldForcefield by lazy {
-        PhysicallyBasedMaterial.create(BlendingMode.TRANSPARENT).apply {
-            setBaseColor(Color4(0.20f, 0.80f, 1.0f, 1.0f))
-            setEmissiveColor(Color4(0.12f, 0.55f, 0.88f, 1.0f))
-            setOpacity(0.24f)
-            setMetallic(0.10f)
-            setRoughness(0.12f)
+    // Transparent additive geodesic wireframe cage shield (zero milky soap-bubble!)
+    private val matShieldGeodesicWireframe by lazy {
+        UnlitMaterial.create(BlendingMode.ADD).apply {
+            setBaseColor(Color4(0.16f, 0.88f, 1.0f, 1.0f))
+            setPolygonFillMode(PolygonFillMode.LINE)
+            setCullingMode(MaterialCullingMode.NONE)
+            setDepthWrite(false)
             toGlobal()
         }
     }
 
-    private val matShieldRing by lazy {
-        UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.28f, 0.86f, 1.0f, 1.0f))
+    private val matShieldOrbitalRing by lazy {
+        UnlitMaterial.create(BlendingMode.ADD).apply {
+            setBaseColor(Color4(0.24f, 0.94f, 1.0f, 1.0f))
+            setDepthWrite(false)
             toGlobal()
         }
     }
 
     private val matEdgeNormal by lazy {
-        UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.22f, 0.42f, 0.62f, 1.0f))
+        UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            setBaseColor(Color4(0.20f, 0.64f, 0.86f, 1.0f))
+            setOpacity(0.55f)
+            setDepthWrite(false)
             toGlobal()
         }
     }
 
     private val matEdgeThreat by lazy {
-        UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(1.0f, 0.18f, 0.33f, 1.0f))
+        UnlitMaterial.create(BlendingMode.ADD).apply {
+            setBaseColor(Color4(1.0f, 0.16f, 0.30f, 1.0f))
+            setDepthWrite(false)
             toGlobal()
         }
     }
 
     private val matEdgeForecast by lazy {
-        UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(1.0f, 0.72f, 0.14f, 1.0f))
+        UnlitMaterial.create(BlendingMode.ADD).apply {
+            setBaseColor(Color4(1.0f, 0.76f, 0.16f, 1.0f))
+            setDepthWrite(false)
             toGlobal()
         }
     }
 
     private val matPulseThreat by lazy {
-        UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(1.0f, 0.30f, 0.22f, 1.0f))
+        UnlitMaterial.create(BlendingMode.ADD).apply {
+            setBaseColor(Color4(1.0f, 0.28f, 0.22f, 1.0f))
+            setDepthWrite(false)
             toGlobal()
         }
     }
 
     private val matPulseHealthy by lazy {
-        UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.20f, 0.94f, 0.88f, 1.0f))
+        UnlitMaterial.create(BlendingMode.ADD).apply {
+            setBaseColor(Color4(0.16f, 0.94f, 0.88f, 1.0f))
+            setDepthWrite(false)
             toGlobal()
         }
     }
 
     private val matPulseForecast by lazy {
-        UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(1.0f, 0.82f, 0.24f, 1.0f))
+        UnlitMaterial.create(BlendingMode.ADD).apply {
+            setBaseColor(Color4(1.0f, 0.84f, 0.24f, 1.0f))
+            setDepthWrite(false)
             toGlobal()
         }
     }
 
     private val matSelectionHalo by lazy {
-        UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.99f, 0.88f, 0.26f, 1.0f))
-            toGlobal()
-        }
-    }
-
-    private val matPedestalOuter by lazy {
-        UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.14f, 0.72f, 0.92f, 1.0f))
-            toGlobal()
-        }
-    }
-
-    private val matPedestalInner by lazy {
-        UnlitMaterial.create(BlendingMode.OPAQUE).apply {
-            setBaseColor(Color4(0.08f, 0.46f, 0.66f, 1.0f))
-            toGlobal()
-        }
-    }
-
-    private val matPedestalDisc by lazy {
-        PhysicallyBasedMaterial.create(BlendingMode.TRANSPARENT).apply {
-            setBaseColor(Color4(0.03f, 0.26f, 0.46f, 1.0f))
-            setEmissiveColor(Color4(0.02f, 0.16f, 0.30f, 1.0f))
-            setOpacity(0.18f)
-            setMetallic(0.15f)
-            setRoughness(0.25f)
+        UnlitMaterial.create(BlendingMode.ADD).apply {
+            setBaseColor(Color4(1.0f, 0.86f, 0.22f, 1.0f))
+            setDepthWrite(false)
             toGlobal()
         }
     }
 
     private val matDropLine by lazy {
-        PhysicallyBasedMaterial.create(BlendingMode.TRANSPARENT).apply {
-            setBaseColor(Color4(0.18f, 0.72f, 0.92f, 1.0f))
-            setEmissiveColor(Color4(0.08f, 0.36f, 0.52f, 1.0f))
-            setOpacity(0.32f)
+        UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            setBaseColor(Color4(0.18f, 0.78f, 0.96f, 1.0f))
+            setOpacity(0.30f)
+            setDepthWrite(false)
             toGlobal()
         }
+    }
+
+    private val matAnchorPad by lazy {
+        UnlitMaterial.create(BlendingMode.ADD).apply {
+            setBaseColor(Color4(0.14f, 0.84f, 0.98f, 1.0f))
+            setDepthWrite(false)
+            toGlobal()
+        }
+    }
+
+    suspend fun preloadAssets(context: Context) {
+        if (assetsInitialized) return
+        assetsInitialized = true
+
+        // 1. Load 1024x1024 HUD deck PNG & GLB entities concurrently on Dispatchers.IO
+        val loadedEntities = withContext(Dispatchers.IO) {
+            runCatching {
+                context.assets.open("Textures/holo_radar_deck.png").use { stream ->
+                    BitmapFactory.decodeStream(stream)?.let { bmp ->
+                        val tex = TextureResource.create(bmp).apply {
+                            runCatching { toGlobal() }
+                        }
+                        holoDeckTexture = tex
+                        matHoloDeckSurface.setBaseColorTexture(tex)
+                        Log.i(TAG, "Loaded holo_radar_deck.png (${bmp.width}x${bmp.height})")
+                        bmp.recycle()
+                    }
+                }
+            }.onFailure { exc ->
+                Log.w(TAG, "Failed to load holo_radar_deck.png", exc)
+            }
+
+            coroutineScope {
+                GLB_ASSET_NAMES.map { name ->
+                    async {
+                        val entity = runCatching {
+                            context.assets.open("Models/$name").use { stream ->
+                                Entity.load(stream, ModelFormat.GLTF)
+                            }
+                        }.onFailure { exc ->
+                            Log.w(TAG, "Failed to load GLB asset Models/$name", exc)
+                        }.getOrNull()
+                        name to entity
+                    }
+                }.awaitAll()
+            }
+        }
+
+        // 2. Extract MeshResource from Entity.components on Main Thread (SDK requirement)
+        withContext(Dispatchers.Main) {
+            var loadedCount = 0
+            for ((name, tempRoot) in loadedEntities) {
+                if (tempRoot == null) continue
+                runCatching {
+                    val mesh = extractFirstMesh(tempRoot)
+                    if (mesh != null) {
+                        mesh.toGlobal()
+                        glbMeshes[name] = mesh
+                        loadedCount += 1
+                    }
+                }.onFailure { exc ->
+                    Log.w(TAG, "Failed to extract mesh from Models/$name", exc)
+                }
+                runCatching { tempRoot.destroy(recursively = true) }
+            }
+            Log.i(TAG, "Preloaded $loadedCount/${GLB_ASSET_NAMES.size} sculpted GLB meshes")
+            loadedAssetRevision += 1
+        }
+    }
+
+    private fun extractFirstMesh(root: Entity): MeshResource? {
+        val queue = ArrayDeque<Entity>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            current.components[ModelComponent::class.java]?.mesh?.let { return it }
+            for (child in current.getChildren()) {
+                queue.add(child)
+            }
+        }
+        return null
     }
 
     fun sync(
@@ -317,21 +464,23 @@ class TopologySceneController {
         state: CyberPrismUiState,
         calloutEntity: Entity?,
         animPhase: Float = state.animPhase,
+        assetRevision: Int = loadedAssetRevision,
     ) {
         val snapshot = state.snapshot ?: return
+        val effectiveRev = maxOf(assetRevision, loadedAssetRevision)
 
-        if (builtScenarioId != snapshot.scenarioId || rootEntity == null) {
-            rebuildScene(content, snapshot.scenarioId, snapshot.nodes, snapshot.edges)
+        if (builtScenarioId != snapshot.scenarioId || builtAssetRevision != effectiveRev || rootEntity == null) {
+            rebuildScene(content, snapshot.scenarioId, effectiveRev, snapshot.nodes, snapshot.edges)
         }
 
         val root = rootEntity ?: return
 
-        pedestalOuterRing?.let {
-            transformOf(it).setQuaternion(Quat(Vector3(0f, 1f, 0f), animPhase * 0.28f))
+        // Gently rotate the inner HUD compass projection while keeping obsidian frame stationary
+        holoDeckSurface?.let {
+            transformOf(it).setQuaternion(Quat(Vector3(0f, 1f, 0f), animPhase * 0.08f))
         }
-        pedestalInnerRing?.let {
-            transformOf(it).setQuaternion(Quat(Vector3(0f, 1f, 0f), -animPhase * 0.42f))
-        }
+
+        val billboardYaw = Quat(Vector3(0f, 1f, 0f), -state.yawRadians)
 
         for (node in snapshot.nodes) {
             nodeVisuals[node.id]?.let { vis ->
@@ -339,24 +488,37 @@ class TopologySceneController {
                 if (appliedNodeMaterials[node.id] !== coreMat) {
                     appliedNodeMaterials[node.id] = coreMat
                     setEntityMaterial(vis.statusCore, coreMat)
-                    vis.statusAccent?.let { setEntityMaterial(it, coreMat) }
+                }
+
+                // Update 3D floating HUD nameplate material when state changes & billboard toward viewer
+                val npKey = "${node.id}:${node.state.name}"
+                vis.nameplateEntity?.let { np ->
+                    if (appliedNameplateKeys[node.id] != npKey) {
+                        appliedNameplateKeys[node.id] = npKey
+                        setEntityMaterial(np, getOrCreateNameplateMaterial(vis.node, node.state))
+                    }
+                    if (np.selfEnabled != state.showLabels) {
+                        np.enabled = state.showLabels
+                    }
+                    if (state.showLabels) {
+                        transformOf(np).setQuaternion(billboardYaw)
+                    }
                 }
 
                 if (node.state == NodeState.COMPROMISED || node.state == NodeState.ALERT) {
                     val pulseScale = if (node.state == NodeState.COMPROMISED) {
-                        1.0f + 0.16f * sin(animPhase * 6.5f)
+                        1.0f + 0.13f * sin(animPhase * 6.5f)
                     } else {
-                        1.0f + 0.08f * sin(animPhase * 4.2f)
+                        1.0f + 0.07f * sin(animPhase * 4.2f)
                     }
                     transformOf(vis.container).setScaleVector(Vector3(pulseScale, pulseScale, pulseScale))
                 } else {
                     transformOf(vis.container).setScaleVector(Vector3(1.0f, 1.0f, 1.0f))
                 }
-                if (vis.role == "crown_jewel" || vis.role == "vault" || vis.role == "decoy") {
-                    val baseTilt = if (vis.role == "decoy") 0f else 0.7854f
-                    val spin = Quat(Vector3(0f, 1f, 0f), animPhase * 0.85f)
-                    val tilt = Quat(Vector3(1f, 0f, 0f), baseTilt)
-                    transformOf(vis.statusCore).setQuaternion((spin * tilt).normalize())
+
+                if (vis.role == "crown_jewel" || vis.role == "vault" || vis.role == "decoy" || vis.role == "identity") {
+                    val spin = Quat(Vector3(0f, 1f, 0f), animPhase * 0.72f)
+                    transformOf(vis.statusCore).setQuaternion(spin)
                 }
             }
 
@@ -366,19 +528,18 @@ class TopologySceneController {
                     rig.group.enabled = active
                 }
                 if (active) {
-                    transformOf(rig.ringA).setQuaternion(
-                        (Quat(Vector3(0f, 1f, 0f), animPhase * 1.55f) *
-                            Quat(Vector3(1f, 0f, 0f), 0.48f)).normalize()
+                    transformOf(rig.cage).setQuaternion(
+                        Quat(Vector3(0f, 1f, 0f), animPhase * 0.45f)
                     )
-                    transformOf(rig.ringB).setQuaternion(
-                        (Quat(Vector3(0f, 1f, 0f), -animPhase * 1.25f) *
-                            Quat(Vector3(0f, 0f, 1f), -0.58f)).normalize()
+                    transformOf(rig.ringA).setQuaternion(
+                        (Quat(Vector3(0f, 1f, 0f), -animPhase * 1.35f) *
+                            Quat(Vector3(1f, 0f, 0f), 0.42f)).normalize()
                     )
                 }
             }
         }
 
-        // Dynamic point light + GPU threat particles track most critical compromised/alert node
+        // Dynamic point light + GPU threat particles track active compromised/alert node
         val focalThreatNode = snapshot.nodes.firstOrNull { it.state == NodeState.COMPROMISED }
             ?: snapshot.nodes.firstOrNull { it.state == NodeState.ALERT }
         val focalThreatPos = focalThreatNode?.let { nodeBasePositions[it.id] }
@@ -390,19 +551,19 @@ class TopologySceneController {
                 val plc = lightEnt.components[PointLightComponent::class.java]
                 if (focalThreatNode != null && focalThreatPos != null && plc != null) {
                     transformOf(lightEnt).setPosition(
-                        Vector3(focalThreatPos.x, focalThreatPos.y + 0.05f, focalThreatPos.z)
+                        Vector3(focalThreatPos.x, focalThreatPos.y + 0.055f, focalThreatPos.z)
                     )
                     if (focalThreatNode.state == NodeState.COMPROMISED) {
-                        plc.color = Color4(1.0f, 0.18f, 0.30f, 1.0f)
-                        plc.intensity = 340f
+                        plc.color = Color4(1.0f, 0.14f, 0.28f, 1.0f)
+                        plc.intensity = 420f
                     } else {
-                        plc.color = Color4(1.0f, 0.70f, 0.16f, 1.0f)
-                        plc.intensity = 240f
+                        plc.color = Color4(1.0f, 0.72f, 0.14f, 1.0f)
+                        plc.intensity = 280f
                     }
                 } else if (plc != null) {
-                    transformOf(lightEnt).setPosition(Vector3(0f, -0.14f, 0f))
-                    plc.color = Color4(0.16f, 0.86f, 0.96f, 1.0f)
-                    plc.intensity = 220f
+                    transformOf(lightEnt).setPosition(Vector3(0f, -0.09f, 0f))
+                    plc.color = Color4(0.14f, 0.88f, 0.98f, 1.0f)
+                    plc.intensity = 240f
                 }
             }
             threatParticleEntity?.let { pEnt ->
@@ -444,7 +605,6 @@ class TopologySceneController {
             }
         }
 
-        // Dynamic next-hop forecast laser & orb (supports cross-node jumps like edge -> dmz_web)
         if (forecastPair != null) {
             val fromPos = nodeBasePositions[forecastPair.first]
             val toPos = nodeBasePositions[forecastPair.second]
@@ -509,23 +669,21 @@ class TopologySceneController {
             }
         }
 
-        // Selection Halo stays horizontal (no bogus PI/2 flip) with gentle wobble
         val selectedPos = snapshot.selectedNodeId?.let { nodeBasePositions[it] }
         selectionHalo?.let { halo ->
             if (selectedPos != null) {
                 if (!halo.selfEnabled) halo.enabled = true
                 transformOf(halo).apply {
-                    setPosition(selectedPos)
-                    val wobble = Quat(Vector3(1f, 0f, 0f), 0.16f * sin(animPhase * 2.6f))
+                    setPosition(Vector3(selectedPos.x, selectedPos.y - 0.015f, selectedPos.z))
                     val spin = Quat(Vector3(0f, 1f, 0f), animPhase * 1.9f)
-                    setQuaternion((spin * wobble).normalize())
+                    setQuaternion(spin)
                 }
             } else {
                 if (halo.selfEnabled) halo.enabled = false
             }
         }
 
-        // Smart callout placement so upper perimeter nodes never collide with the top HUD banner
+        // Offset selected_callout horizontally to the outer flank so it never obscures 3D nodes or shields
         if (calloutEntity != null) {
             if (attachedCalloutRef !== calloutEntity) {
                 attachedCalloutRef = calloutEntity
@@ -537,14 +695,19 @@ class TopologySceneController {
                 lastCalloutKey = calloutKey
                 if (state.showLabels && selectedNode != null && selectedPos != null) {
                     calloutEntity.enabled = true
-                    val calloutPos = if (selectedPos.y > 0.10f) {
-                        Vector3(selectedPos.x + 0.11f, selectedPos.y - 0.015f, selectedPos.z + 0.03f)
+                    val calloutX = if (selectedPos.x >= 0f) {
+                        maxOf(selectedPos.x + 0.125f, 0.255f).coerceAtMost(0.30f)
                     } else {
-                        Vector3(selectedPos.x, selectedPos.y + 0.088f, selectedPos.z + 0.03f)
+                        minOf(selectedPos.x - 0.125f, -0.255f).coerceAtLeast(-0.30f)
                     }
+                    val calloutPos = Vector3(
+                        calloutX,
+                        selectedPos.y.coerceIn(-0.075f, 0.075f),
+                        selectedPos.z + 0.030f,
+                    )
                     transformOf(calloutEntity).apply {
                         setPosition(calloutPos)
-                        setScaleVector(Vector3(1.22f, 1.22f, 1.22f))
+                        setScaleVector(Vector3(0.88f, 0.88f, 0.88f))
                     }
                 } else {
                     calloutEntity.enabled = false
@@ -552,7 +715,6 @@ class TopologySceneController {
             }
         }
 
-        // Trigger real 3D HRTF Spatial Audio via PICO ObjectAudioComponent on emitter position
         val cue = snapshot.lastAudioCue
         if (cue != null && cue.seq > lastPlayedAudioSeq) {
             lastPlayedAudioSeq = cue.seq
@@ -564,7 +726,7 @@ class TopologySceneController {
         val yawQuat = Quat(Vector3(0f, 1f, 0f), state.yawRadians)
         val pitchQuat = Quat(Vector3(1f, 0f, 0f), state.pitchRadians)
         transformOf(root).apply {
-            setPosition(Vector3(0f, -0.005f, 0f))
+            setPosition(Vector3(0f, ROOT_OFFSET_Y, 0f))
             setQuaternion((yawQuat * pitchQuat).normalize())
             setScaleVector(Vector3(state.zoomScale, state.zoomScale, state.zoomScale))
         }
@@ -575,9 +737,9 @@ class TopologySceneController {
         rootEntity?.destroy(recursively = true)
         rootEntity = null
         builtScenarioId = null
+        builtAssetRevision = -1
         selectionHalo = null
-        pedestalOuterRing = null
-        pedestalInnerRing = null
+        holoDeckSurface = null
         dynamicThreatLight = null
         threatParticleEntity = null
         ambientParticleEntity = null
@@ -590,12 +752,26 @@ class TopologySceneController {
         edgeEntities.clear()
         trafficPackets.clear()
         appliedNodeMaterials.clear()
+        appliedNameplateKeys.clear()
         appliedEdgeMaterials.clear()
         lastFocalKey = null
         lastCalloutKey = null
+
         audioResources.values.forEach { res -> runCatching { res.close() } }
         audioResources.clear()
         audioInitialized = false
+
+        nameplateMaterials.values.forEach { m -> runCatching { m.close() } }
+        nameplateMaterials.clear()
+        nameplateTextures.values.forEach { t -> runCatching { t.close() } }
+        nameplateTextures.clear()
+
+        glbMeshes.values.forEach { mesh -> runCatching { mesh.close() } }
+        glbMeshes.clear()
+        runCatching { holoDeckTexture?.close() }
+        holoDeckTexture = null
+        assetsInitialized = false
+
         runCatching { glowTexture?.close() }
         glowTexture = null
     }
@@ -603,6 +779,7 @@ class TopologySceneController {
     private fun rebuildScene(
         content: SpatialViewEntityManager,
         scenarioId: String,
+        assetRevision: Int,
         nodes: List<TopologyNode>,
         edges: List<TopologyEdge>,
     ) {
@@ -614,6 +791,7 @@ class TopologySceneController {
         edgeEntities.clear()
         trafficPackets.clear()
         appliedNodeMaterials.clear()
+        appliedNameplateKeys.clear()
         appliedEdgeMaterials.clear()
         lastFocalKey = null
         lastCalloutKey = null
@@ -625,14 +803,15 @@ class TopologySceneController {
         content.addEntity(root)
         rootEntity = root
         builtScenarioId = scenarioId
+        builtAssetRevision = assetRevision
 
-        // Dual-tone studio directional lighting (key + cyan rim)
+        // Studio cyber lighting (crisp white key + strong cyan rim for sculpted metallic chamfers)
         root.addChild(Entity().apply {
             setName("cyberprism_key_light")
             components.set(TransformComponent().apply {
-                setQuaternion((Quat(Vector3(1f, 0f, 0f), -0.65f) * Quat(Vector3(0f, 1f, 0f), 0.45f)).normalize())
+                setQuaternion((Quat(Vector3(1f, 0f, 0f), -0.68f) * Quat(Vector3(0f, 1f, 0f), 0.42f)).normalize())
             })
-            components.set(DirectionalLightComponent(Color4(0.94f, 0.98f, 1.0f, 1.0f), 1400f))
+            components.set(DirectionalLightComponent(Color4(0.95f, 0.98f, 1.0f, 1.0f), 1150f))
         })
 
         root.addChild(Entity().apply {
@@ -640,13 +819,13 @@ class TopologySceneController {
             components.set(TransformComponent().apply {
                 setQuaternion((Quat(Vector3(1f, 0f, 0f), 0.35f) * Quat(Vector3(0f, 1f, 0f), -2.4f)).normalize())
             })
-            components.set(DirectionalLightComponent(Color4(0.24f, 0.62f, 1.0f, 1.0f), 650f))
+            components.set(DirectionalLightComponent(Color4(0.16f, 0.76f, 1.0f, 1.0f), 850f))
         })
 
         dynamicThreatLight = Entity().apply {
             setName("dynamic_threat_light")
-            components.set(TransformComponent().apply { setPosition(Vector3(0f, -0.14f, 0f)) })
-            components.set(PointLightComponent(Color4(0.16f, 0.86f, 0.96f, 1.0f), 220f, 0.60f))
+            components.set(TransformComponent().apply { setPosition(Vector3(0f, -0.09f, 0f)) })
+            components.set(PointLightComponent(Color4(0.14f, 0.88f, 0.98f, 1.0f), 240f, 0.65f))
         }.also { root.addChild(it) }
 
         buildHolographicPedestal(root)
@@ -660,14 +839,14 @@ class TopologySceneController {
             )
             nodeBasePositions[node.id] = scaledPos
 
-            val radius = 0.021f + node.criticality.coerceIn(1, 5) * 0.0028f
+            val radius = 0.0175f + node.criticality.coerceIn(1, 5) * 0.0020f
             val visuals = buildRoleArchitecture(node, scaledPos, radius)
             root.addChild(visuals.container)
             nodeVisuals[node.id] = visuals
 
-            // Subtle holographic tether from lower-tier nodes to radar base disc
-            if (scaledPos.y < -0.02f) {
-                val dropHeight = (scaledPos.y - PEDESTAL_Y).coerceAtLeast(0.02f)
+            // Hairline projection tether + glowing deck landing pad
+            if (scaledPos.y > PEDESTAL_Y + 0.025f) {
+                val dropHeight = scaledPos.y - PEDESTAL_Y
                 root.addChild(
                     ModelEntity(meshTetherUnit, matDropLine).apply {
                         setName("tether:${node.id}")
@@ -677,31 +856,33 @@ class TopologySceneController {
                         }
                     }
                 )
+                root.addChild(
+                    ModelEntity(meshAnchorPad, matAnchorPad).apply {
+                        setName("pad:${node.id}")
+                        transformOf(this).setPosition(Vector3(scaledPos.x, PEDESTAL_Y + 0.002f, scaledPos.z))
+                    }
+                )
             }
 
-            // Dual counter-rotating shield rings + translucent spherical forcefield dome
+            // Crisp additive geodesic wireframe energy shield + single thin orbital ring
             val rigGroup = Entity().apply {
                 setName("shield:${node.id}")
                 enabled = (node.state == NodeState.ISOLATED)
                 transformOf(this).setPosition(scaledPos)
             }
-            val dome = ModelEntity(meshUnitSphere, matShieldForcefield).apply {
-                setName("shield_dome:${node.id}")
-                transformOf(this).setScaleVector(Vector3(radius * 1.72f, radius * 1.72f, radius * 1.72f))
+            val cageMesh = glbMeshes["geodesic_cage.glb"] ?: meshUnitSphere
+            val cage = ModelEntity(cageMesh, matShieldGeodesicWireframe).apply {
+                setName("shield_cage:${node.id}")
+                transformOf(this).setScaleVector(Vector3(radius * 1.56f, radius * 1.56f, radius * 1.56f))
             }
-            val ringA = ModelEntity(meshUnitShieldOuter, matShieldRing).apply {
+            val ringA = ModelEntity(meshUnitShieldOrbital, matShieldOrbitalRing).apply {
                 setName("shield_ring_a:${node.id}")
                 transformOf(this).setScaleVector(Vector3(radius, radius, radius))
             }
-            val ringB = ModelEntity(meshUnitShieldInner, matShieldRing).apply {
-                setName("shield_ring_b:${node.id}")
-                transformOf(this).setScaleVector(Vector3(radius, radius, radius))
-            }
-            rigGroup.addChild(dome)
+            rigGroup.addChild(cage)
             rigGroup.addChild(ringA)
-            rigGroup.addChild(ringB)
             root.addChild(rigGroup)
-            shieldRigs[node.id] = ShieldRig(rigGroup, ringA, ringB)
+            shieldRigs[node.id] = ShieldRig(rigGroup, cage, ringA)
         }
 
         val posById = nodeBasePositions
@@ -717,8 +898,9 @@ class TopologySceneController {
             val midpoint = Vector3((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f)
             val dir = Vector3(dx / len, dy / len, dz / len)
             val mat = if (edge.activeThreat) matEdgeThreat else matEdgeNormal
+            val edgeMesh = if (edge.activeThreat) meshThreatEdgeUnit else meshEdgeUnit
 
-            val edgeEntity = ModelEntity(meshEdgeUnit, mat).apply {
+            val edgeEntity = ModelEntity(edgeMesh, mat).apply {
                 setName("edge:${edge.from}->${edge.to}")
                 transformOf(this).apply {
                     setPosition(midpoint)
@@ -750,7 +932,6 @@ class TopologySceneController {
             trafficPackets += TrafficPacket(edge, a, b, threatOrbA, threatOrbB, healthyOrb)
         }
 
-        // Dynamic amber laser + warning orb for next-hop predictive interception
         forecastArcEntity = ModelEntity(meshForecastEdgeUnit, matEdgeForecast).apply {
             setName("forecast_arc")
             enabled = false
@@ -761,7 +942,6 @@ class TopologySceneController {
             enabled = false
         }.also { root.addChild(it) }
 
-        // Flat horizontal selection ring in XZ plane
         selectionHalo = ModelEntity(meshSelectionHalo, matSelectionHalo).apply {
             setName("selection_halo")
             enabled = false
@@ -769,32 +949,49 @@ class TopologySceneController {
     }
 
     private fun buildHolographicPedestal(root: Entity) {
-        val disc = ModelEntity(meshPedestalDisc, matPedestalDisc).apply {
-            setName("pedestal_disc")
-            transformOf(this).setPosition(Vector3(0f, PEDESTAL_Y, 0f))
-        }
-        root.addChild(disc)
+        val frameMesh = glbMeshes["holo_stage_frame.glb"]
+        val glowMesh = glbMeshes["holo_stage_glow.glb"]
+        val deckQuadMesh = glbMeshes["holo_deck_quad.glb"]
+        val deckTex = holoDeckTexture
 
-        pedestalOuterRing = ModelEntity(meshPedestalOuter, matPedestalOuter).apply {
-            setName("pedestal_outer_ring")
-            transformOf(this).setPosition(Vector3(0f, PEDESTAL_Y + 0.002f, 0f))
-        }.also { root.addChild(it) }
-
-        pedestalInnerRing = ModelEntity(meshPedestalInner, matPedestalInner).apply {
-            setName("pedestal_inner_ring")
-            transformOf(this).setPosition(Vector3(0f, PEDESTAL_Y + 0.003f, 0f))
-        }.also { root.addChild(it) }
-
-        val axisX = ModelEntity(meshAxisX, matPedestalInner).apply {
-            setName("pedestal_axis_x")
-            transformOf(this).setPosition(Vector3(0f, PEDESTAL_Y + 0.002f, 0f))
+        if (frameMesh != null && deckQuadMesh != null && deckTex != null) {
+            root.addChild(
+                ModelEntity(frameMesh, matStageObsidian).apply {
+                    setName("holo_stage_frame")
+                    transformOf(this).setPosition(Vector3(0f, PEDESTAL_Y, 0f))
+                }
+            )
+            if (glowMesh != null) {
+                root.addChild(
+                    ModelEntity(glowMesh, matStageTrimGlow).apply {
+                        setName("holo_stage_glow")
+                        transformOf(this).setPosition(Vector3(0f, PEDESTAL_Y, 0f))
+                    }
+                )
+            }
+            holoDeckSurface = ModelEntity(deckQuadMesh, matHoloDeckSurface).apply {
+                setName("holo_deck_surface")
+                transformOf(this).setPosition(Vector3(0f, PEDESTAL_Y + 0.002f, 0f))
+            }.also { root.addChild(it) }
+        } else {
+            // Immediate clean dark-obsidian fallback before async GLB IO finishes (~80ms)
+            holoDeckSurface = ModelEntity(meshFallbackDisc, matStageFallbackDark).apply {
+                setName("pedestal_fallback_disc")
+                transformOf(this).setPosition(Vector3(0f, PEDESTAL_Y, 0f))
+            }.also { root.addChild(it) }
+            root.addChild(
+                ModelEntity(meshFallbackOuterRing, matStageTrimGlow).apply {
+                    setName("pedestal_fallback_outer")
+                    transformOf(this).setPosition(Vector3(0f, PEDESTAL_Y + 0.002f, 0f))
+                }
+            )
+            root.addChild(
+                ModelEntity(meshFallbackInnerRing, matEdgeNormal).apply {
+                    setName("pedestal_fallback_inner")
+                    transformOf(this).setPosition(Vector3(0f, PEDESTAL_Y + 0.003f, 0f))
+                }
+            )
         }
-        val axisZ = ModelEntity(meshAxisZ, matPedestalInner).apply {
-            setName("pedestal_axis_z")
-            transformOf(this).setPosition(Vector3(0f, PEDESTAL_Y + 0.002f, 0f))
-        }
-        root.addChild(axisX)
-        root.addChild(axisZ)
     }
 
     private fun buildRoleArchitecture(
@@ -807,7 +1004,7 @@ class TopologySceneController {
             transformOf(this).setPosition(scaledPos)
             components.set(
                 CollisionComponent(
-                    collisionShape = listOf(ShapeResource.createSphere(radius * 1.65f)),
+                    collisionShape = listOf(ShapeResource.createSphere(radius * 1.75f)),
                     physicsMaterial = physicsMat,
                 )
             )
@@ -816,139 +1013,142 @@ class TopologySceneController {
         }
 
         val initialCoreMat = materialForNode(node.state, node.role)
-        var statusCore: ModelEntity
-        var statusAccent: ModelEntity? = null
+        val (chassisName, glowName) = when (node.role) {
+            "crown_jewel", "vault" -> "vault_chassis.glb" to "vault_glow.glb"
+            "identity", "control" -> "identity_chassis.glb" to "identity_glow.glb"
+            "defense", "firewall" -> "bastion_chassis.glb" to "bastion_glow.glb"
+            "decoy" -> "decoy_chassis.glb" to "decoy_glow.glb"
+            else -> "server_chassis.glb" to "server_glow.glb"
+        }
 
-        when (node.role) {
-            "crown_jewel", "vault" -> {
-                val base = ModelEntity(meshUnitBoxBase, matChassisDark).apply {
-                    transformOf(this).apply {
-                        setPosition(Vector3(0f, -radius * 0.52f, 0f))
-                        setScaleVector(Vector3(radius * 1.95f, radius * 0.55f, radius * 1.95f))
-                    }
-                }
-                statusCore = ModelEntity(meshUnitBoxCore, initialCoreMat).apply {
-                    transformOf(this).apply {
-                        setPosition(Vector3(0f, radius * 0.18f, 0f))
-                        setQuaternion(Quat(Vector3(1f, 0f, 0f), 0.7854f))
-                        setScaleVector(Vector3(radius * 1.25f, radius * 1.25f, radius * 1.25f))
-                    }
-                }
-                statusAccent = ModelEntity(meshUnitTorusAccent, initialCoreMat).apply {
-                    transformOf(this).apply {
-                        setPosition(Vector3(0f, -radius * 0.25f, 0f))
-                        setScaleVector(Vector3(radius * 1.12f, radius * 1.12f, radius * 1.12f))
-                    }
-                }
-                container.addChild(base)
-                container.addChild(statusCore)
-                container.addChild(statusAccent)
-            }
+        val chassisMesh = glbMeshes[chassisName] ?: meshUnitBoxBase
+        val glowMesh = glbMeshes[glowName] ?: meshUnitSphere
+        val archScale = Vector3(radius * 1.15f, radius * 1.15f, radius * 1.15f)
 
-            "defense", "firewall" -> {
-                val tower = ModelEntity(meshUnitCylinder, matChassisDark).apply {
-                    transformOf(this).setScaleVector(Vector3(radius * 0.85f, radius * 1.85f, radius * 0.85f))
-                }
-                statusCore = ModelEntity(meshUnitCylinder, initialCoreMat).apply {
-                    transformOf(this).apply {
-                        setPosition(Vector3(0f, radius * 0.52f, 0f))
-                        setScaleVector(Vector3(radius * 0.96f, radius * 0.52f, radius * 0.96f))
-                    }
-                }
-                statusAccent = ModelEntity(meshUnitTorusAccent, initialCoreMat).apply {
-                    transformOf(this).apply {
-                        setPosition(Vector3(0f, -radius * 0.22f, 0f))
-                        setScaleVector(Vector3(radius, radius, radius))
-                    }
-                }
-                container.addChild(tower)
-                container.addChild(statusCore)
-                container.addChild(statusAccent)
-            }
+        val chassisEntity = ModelEntity(chassisMesh, matChassisObsidian).apply {
+            setName("chassis:${node.id}")
+            transformOf(this).setScaleVector(archScale)
+        }
+        val statusCore = ModelEntity(glowMesh, initialCoreMat).apply {
+            setName("core:${node.id}")
+            transformOf(this).setScaleVector(archScale)
+        }
+        container.addChild(chassisEntity)
+        container.addChild(statusCore)
 
-            "identity", "control" -> {
-                val monolith = ModelEntity(meshUnitBoxCore, matChassisDark).apply {
-                    transformOf(this).apply {
-                        setPosition(Vector3(0f, -radius * 0.18f, 0f))
-                        setScaleVector(Vector3(radius * 1.45f, radius * 1.40f, radius * 1.45f))
-                    }
+        // Floating crisp 3D HUD nameplate directly above each cyber asset
+        val nameplateMesh = glbMeshes["nameplate_quad.glb"]
+        val nameplateEntity = if (nameplateMesh != null) {
+            val initNpKey = "${node.id}:${node.state.name}"
+            appliedNameplateKeys[node.id] = initNpKey
+            val npMat = getOrCreateNameplateMaterial(node, node.state)
+            ModelEntity(nameplateMesh, npMat).apply {
+                setName("nameplate:${node.id}")
+                transformOf(this).apply {
+                    setPosition(Vector3(0f, radius * 2.05f, 0f))
+                    setScaleVector(Vector3(0.086f, 0.086f, 1.0f))
                 }
-                statusCore = ModelEntity(meshUnitCone, initialCoreMat).apply {
-                    transformOf(this).apply {
-                        setPosition(Vector3(0f, radius * 0.95f, 0f))
-                        setScaleVector(Vector3(radius * 0.88f, radius * 1.25f, radius * 0.88f))
-                    }
-                }
-                statusAccent = ModelEntity(meshUnitTorusAccent, initialCoreMat).apply {
-                    transformOf(this).apply {
-                        setPosition(Vector3(0f, radius * 0.35f, 0f))
-                        setScaleVector(Vector3(radius * 1.05f, radius * 1.05f, radius * 1.05f))
-                    }
-                }
-                container.addChild(monolith)
-                container.addChild(statusCore)
-                container.addChild(statusAccent)
-            }
-
-            "decoy" -> {
-                val topCone = ModelEntity(meshUnitCone, matChassisDark).apply {
-                    transformOf(this).apply {
-                        setPosition(Vector3(0f, radius * 0.55f, 0f))
-                        setScaleVector(Vector3(radius * 0.9f, radius * 1.2f, radius * 0.9f))
-                    }
-                }
-                val botCone = ModelEntity(meshUnitCone, matChassisDark).apply {
-                    transformOf(this).apply {
-                        setPosition(Vector3(0f, -radius * 0.55f, 0f))
-                        setQuaternion(Quat(Vector3(1f, 0f, 0f), PI.toFloat()))
-                        setScaleVector(Vector3(radius * 0.9f, radius * 1.2f, radius * 0.9f))
-                    }
-                }
-                statusCore = ModelEntity(meshUnitSphere, initialCoreMat).apply {
-                    transformOf(this).setScaleVector(Vector3(radius * 0.66f, radius * 0.66f, radius * 0.66f))
-                }
-                container.addChild(topCone)
-                container.addChild(botCone)
-                container.addChild(statusCore)
-            }
-
-            else -> {
-                val rack = ModelEntity(meshUnitBoxCore, matChassisDark).apply {
-                    transformOf(this).apply {
-                        setPosition(Vector3(0f, -radius * 0.32f, 0f))
-                        setScaleVector(Vector3(radius * 1.65f, radius * 0.92f, radius * 1.65f))
-                    }
-                }
-                statusCore = ModelEntity(meshUnitSphere, initialCoreMat).apply {
-                    transformOf(this).apply {
-                        setPosition(Vector3(0f, radius * 0.38f, 0f))
-                        setScaleVector(Vector3(radius * 0.72f, radius * 0.72f, radius * 0.72f))
-                    }
-                }
-                statusAccent = ModelEntity(meshUnitTorusAccent, initialCoreMat).apply {
-                    transformOf(this).apply {
-                        setPosition(Vector3(0f, -radius * 0.08f, 0f))
-                        setScaleVector(Vector3(radius * 0.94f, radius * 0.94f, radius * 0.94f))
-                    }
-                }
-                container.addChild(rack)
-                container.addChild(statusCore)
-                container.addChild(statusAccent)
-            }
+            }.also { container.addChild(it) }
+        } else {
+            null
         }
 
         return NodeVisuals(
+            node = node,
             container = container,
             role = node.role,
             statusCore = statusCore,
-            statusAccent = statusAccent,
+            nameplateEntity = nameplateEntity,
+            radius = radius,
         )
+    }
+
+    private fun getOrCreateNameplateMaterial(node: TopologyNode, state: NodeState): UnlitMaterial {
+        val key = "${node.id}:${state.name}"
+        nameplateMaterials[key]?.let { return it }
+
+        val w = 320
+        val h = 92
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(AndroidColor.TRANSPARENT)
+
+        val accentColor = when (state) {
+            NodeState.HEALTHY -> when (node.role) {
+                "crown_jewel", "vault" -> 0xFFFFCA28.toInt()
+                "decoy" -> 0xFFC084FC.toInt()
+                else -> 0xFF22D3EE.toInt()
+            }
+            NodeState.ALERT -> 0xFFFFB020.toInt()
+            NodeState.COMPROMISED -> 0xFFFF3B5C.toInt()
+            NodeState.ISOLATED -> 0xFF38BDF8.toInt()
+        }
+
+        val stateBadgeText = when (state) {
+            NodeState.HEALTHY -> "OK"
+            NodeState.ALERT -> "WARN"
+            NodeState.COMPROMISED -> "CRIT"
+            NodeState.ISOLATED -> "SHIELD"
+        }
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xEE040914.toInt()
+            style = Paint.Style.FILL
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentColor
+            style = Paint.Style.STROKE
+            strokeWidth = 3.2f
+        }
+        val rect = RectF(4f, 4f, w - 4f, h - 4f)
+        canvas.drawRoundRect(rect, 18f, 18f, bgPaint)
+        canvas.drawRoundRect(rect, 18f, 18f, borderPaint)
+
+        // Left glowing status accent bar
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentColor
+            style = Paint.Style.FILL
+        }
+        canvas.drawRoundRect(RectF(12f, 16f, 20f, h - 16f), 4f, 4f, barPaint)
+
+        // Node name (bold crisp white)
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.WHITE
+            textSize = 27f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val clippedTitle = if (node.label.length > 15) node.label.take(14) + "…" else node.label
+        canvas.drawText(clippedTitle, 32f, 41f, titlePaint)
+
+        // Subtitle: port + state tag
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF94A3B8.toInt()
+            textSize = 19f
+            typeface = Typeface.MONOSPACE
+        }
+        val subLine = if (node.servicePort.isNotBlank()) "${node.servicePort} · $stateBadgeText" else "${node.role} · $stateBadgeText"
+        canvas.drawText(subLine, 32f, 70f, subPaint)
+
+        val tex = TextureResource.create(bmp).apply {
+            runCatching { toGlobal() }
+        }
+        bmp.recycle()
+        nameplateTextures[key] = tex
+
+        val mat = UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+            setBaseColor(Color4(1f, 1f, 1f, 1f))
+            setBaseColorTexture(tex)
+            setCullingMode(MaterialCullingMode.NONE)
+            setDepthWrite(false)
+            toGlobal()
+        }
+        nameplateMaterials[key] = mat
+        return mat
     }
 
     private fun buildParticlesAndAudio(root: Entity) {
         val tex = glowTexture ?: createGlowTexture().also { glowTexture = it }
 
-        // 1. Native PICO GPU particle burst on active threat nodes
         runCatching {
             val threatParticles = Entity().apply {
                 setName("threat_particles")
@@ -963,19 +1163,19 @@ class TopologySceneController {
                         maxParticleCount = 40
                         startColor = ParticleColorVaryingProperty(
                             ParticleVaryingPropertyType.RANDOM,
-                            Color4(1.0f, 0.16f, 0.28f, 1.0f),
-                            Color4(1.0f, 0.66f, 0.14f, 1.0f),
+                            Color4(1.0f, 0.14f, 0.26f, 1.0f),
+                            Color4(1.0f, 0.64f, 0.12f, 1.0f),
                         )
-                        startSize = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 0.012f, 0.026f)
-                        startSpeed = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 0.06f, 0.18f)
-                        lifetime = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 0.45f, 0.95f)
+                        startSize = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 0.010f, 0.022f)
+                        startSpeed = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 0.05f, 0.16f)
+                        lifetime = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 0.45f, 0.90f)
                         emitSpreadingAngle = 360f
                         isMotionEnabled = true
-                        acceleration = Vector3(0f, 0.20f, 0f)
+                        acceleration = Vector3(0f, 0.18f, 0f)
                         isColorGradientEnabled = true
                         colorGradient = ParticleColorGradient(
-                            startColor = Color4(1.0f, 0.45f, 0.25f, 0.95f),
-                            endColor = Color4(1.0f, 0.10f, 0.22f, 0.0f),
+                            startColor = Color4(1.0f, 0.42f, 0.22f, 0.95f),
+                            endColor = Color4(1.0f, 0.10f, 0.20f, 0.0f),
                         )
                         particleType = ParticleType.BILLBOARD
                         facingMode = ParticleFacingMode.CAMERA_POSITION
@@ -991,7 +1191,6 @@ class TopologySceneController {
             threatParticleEntity = threatParticles
         }
 
-        // 2. Subtle ambient hologram motes rising off the radar table
         runCatching {
             val ambient = Entity().apply {
                 setName("hologram_ambient_particles")
@@ -1005,18 +1204,18 @@ class TopologySceneController {
                         maxParticleCount = 24
                         startColor = ParticleColorVaryingProperty(
                             ParticleVaryingPropertyType.RANDOM,
-                            Color4(0.12f, 0.85f, 0.98f, 0.55f),
-                            Color4(0.25f, 0.56f, 1.0f, 0.55f),
+                            Color4(0.10f, 0.86f, 0.98f, 0.50f),
+                            Color4(0.22f, 0.56f, 1.0f, 0.50f),
                         )
-                        startSize = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 0.008f, 0.016f)
-                        startSpeed = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 0.04f, 0.11f)
-                        lifetime = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 1.0f, 1.8f)
+                        startSize = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 0.006f, 0.013f)
+                        startSpeed = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 0.04f, 0.10f)
+                        lifetime = ParticleFloatVaryingProperty(ParticleVaryingPropertyType.RANDOM, 0.9f, 1.7f)
                         emitSpreadingAngle = 25f
                         isMotionEnabled = true
                         acceleration = Vector3(0f, 0.08f, 0f)
                         isColorGradientEnabled = true
                         colorGradient = ParticleColorGradient(
-                            startColor = Color4(0.20f, 0.90f, 1.0f, 0.65f),
+                            startColor = Color4(0.18f, 0.90f, 1.0f, 0.60f),
                             endColor = Color4(0.10f, 0.60f, 0.95f, 0.0f),
                         )
                         particleType = ParticleType.BILLBOARD
@@ -1033,7 +1232,6 @@ class TopologySceneController {
             ambientParticleEntity = ambient
         }
 
-        // 3. Native PICO ObjectAudioComponent spatial beacon for HRTF positional telemetry
         runCatching {
             val beacon = Entity().apply {
                 setName("spatial_audio_beacon")
