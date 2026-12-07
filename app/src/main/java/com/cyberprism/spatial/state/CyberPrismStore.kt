@@ -231,7 +231,7 @@ object CyberPrismStore {
     @Synchronized
     fun scaleBy(factor: Float) {
         val cur = _uiState.value
-        val nextScale = (cur.zoomScale * factor).coerceIn(0.6f, 1.8f)
+        val nextScale = (cur.zoomScale * factor).coerceIn(0.6f, 1.6f)
         _uiState.value = cur.copy(zoomScale = nextScale)
     }
 

@@ -189,6 +189,7 @@ class TopologySceneController {
     private var lastFocalKey: String? = null
     private var lastCalloutKey: String? = null
     private val pulsingNodes = mutableMapOf<String, NodeState>()
+    private val animationResources = HashMap<String, AnimationResource>()
     private var lastForecastKey: String? = null
     private var lastSelectionKey: String? = null
     private var lastBillboardYaw = Float.NaN
@@ -799,6 +800,7 @@ class TopologySceneController {
     fun dispose() {
         attachedCalloutRef = null
         rootEntity?.destroy(recursively = true)
+        releaseAnimationResources()
         rootEntity = null
         builtScenarioId = null
         builtAssetRevision = -1
@@ -856,6 +858,7 @@ class TopologySceneController {
     ) {
         attachedCalloutRef = null
         rootEntity?.destroy(recursively = true)
+        releaseAnimationResources()
         nodeVisuals.clear()
         nodeBasePositions.clear()
         shieldRigs.clear()
@@ -1454,10 +1457,18 @@ class TopologySceneController {
         }
     }
 
-    private fun playLoop(entity: Entity, animation: TweenAnimation) {
+    private fun playLoop(entity: Entity, key: String, animation: () -> TweenAnimation) {
         runCatching {
-            entity.playAnimation(AnimationResource.generateWithTweenAnimation(animation))
+            val resource = animationResources.getOrPut(key) {
+                AnimationResource.generateWithTweenAnimation(animation())
+            }
+            entity.playAnimation(resource)
         }.onFailure { exc -> Log.w(TAG, "Native tween failed on ${entity.getName()}", exc) }
+    }
+
+    private fun releaseAnimationResources() {
+        animationResources.values.forEach { res -> runCatching { res.close() } }
+        animationResources.clear()
     }
 
     private fun stopAnimations(entity: Entity) {
@@ -1467,8 +1478,7 @@ class TopologySceneController {
     private fun spinLoopY(entity: Entity, baseYaw: Float, periodSec: Float, reverse: Boolean = false) {
         val baseDeg = EulerAngles.radianToDegree(baseYaw)
         val sweepDeg = if (reverse) -360f else 360f
-        playLoop(
-            entity,
+        playLoop(entity, "spin:$baseDeg:$periodSec:$reverse") {
             TweenAnimation.createTweenAnimation(
                 bindTarget = AnimationBindTarget.bindEulerAngles(),
                 from = EulerAngles(0f, baseDeg, 0f),
@@ -1476,13 +1486,13 @@ class TopologySceneController {
                 duration = periodSec,
                 repeatMode = RepeatMode.RESTART,
                 repeatCount = SpatialAnimation.INFINITE,
-            ),
-        )
+            )
+        }
     }
 
     private fun travelLoop(entity: Entity, from: Vector3, to: Vector3, periodSec: Float, offsetSec: Float) {
-        playLoop(
-            entity,
+        val key = "travel:${from.x},${from.y},${from.z}>${to.x},${to.y},${to.z}:$periodSec:$offsetSec"
+        playLoop(entity, key) {
             TweenAnimation.createTweenAnimation(
                 bindTarget = AnimationBindTarget.bindPosition(),
                 from = from,
@@ -1491,14 +1501,13 @@ class TopologySceneController {
                 repeatMode = RepeatMode.RESTART,
                 repeatCount = SpatialAnimation.INFINITE,
                 offset = offsetSec,
-            ),
-        )
+            )
+        }
     }
 
     private fun pulseLoop(entity: Entity, amplitude: Float, halfPeriodSec: Float) {
         val peak = 1f + amplitude
-        playLoop(
-            entity,
+        playLoop(entity, "pulse:$amplitude:$halfPeriodSec") {
             TweenAnimation.createTweenAnimation(
                 bindTarget = AnimationBindTarget.bindScale(),
                 from = Vector3(1f, 1f, 1f),
@@ -1507,8 +1516,8 @@ class TopologySceneController {
                 repeatMode = RepeatMode.REVERSE,
                 repeatCount = SpatialAnimation.INFINITE,
                 easeType = EaseType.EASE_INOUT,
-            ),
-        )
+            )
+        }
     }
 
     private fun distance(a: Vector3, b: Vector3): Float {

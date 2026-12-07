@@ -541,6 +541,13 @@ fun ControlDeckWindow() {
                 }
             }
         }
+        Text(
+            text = "3D 模型致谢（Poly.pizza）：server rack · Jeremy Eyring｜Mainframe · sirkitree｜Modern Router · J-Toastie｜" +
+                "Satellite dish · Poly by Google｜Drone · NateGazzard（CC-BY 3.0）；Padlock / Computer · Quaternius（CC0）",
+            color = Color(0xFF64748B),
+            fontSize = 10.sp,
+            lineHeight = 14.sp,
+        )
         Spacer(modifier = Modifier.height(4.dp))
     }
 }

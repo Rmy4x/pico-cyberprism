@@ -64,6 +64,7 @@ pico-cli app launch com.cyberprism.spatial
 ### 实测验证结果（2026-12-07）
 - **单元测试与编译**：`.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon` —— `BUILD SUCCESSFUL`，**11/11 单元测试全部通过**（`CyberPrismEngineTest` 10/10 + `ExampleUnitTest` 1/1，0 跳过/失败）；`python core-engine/verify_scenarios.py` 三场景平衡性与一键路演 S 级推演全部通过，成功打通 V3.0 Debug APK 构建。
 - **三场景全流程空间实测**：在 PICO Emulator 6.3.0（`CyberPrism_AVD`）实测确认 `Loaded vision_halo_floor.png (1024x1024)` 与 `Preloaded 7/7 artist PBR GLB trees & 2/2 HUD quads`（12 节点共 55 个 PBR 网格部件），完成全部 3 套场景端到端 UI + 3D 拓扑交互走查与 7 张近景图库检验，**0 `AndroidRuntime:E` 崩溃**。
+- **官方准入门槛自检（30 分钟稳定性）**：模拟器上连续 31 分钟循环切换三场景并运行一键路演（34 轮），进程 PID 始终不变，**0 崩溃 / 0 ANR / 0 原生动画错误**，内存稳定在 266–288 MB 无增长；回到桌面后重新打开可恢复运行并保留推演进度。
 - **工程结构**：
   - 中央 Volumetric 主舞台：[HomeVolume.kt](app/src/main/java/com/cyberprism/spatial/content/HomeVolume.kt) + [TopologySceneController.kt](app/src/main/java/com/cyberprism/spatial/ecs/TopologySceneController.kt)
   - 左侧控制甲板：[ControlDeckWindow.kt](app/src/main/java/com/cyberprism/spatial/content/ControlDeckWindow.kt)
