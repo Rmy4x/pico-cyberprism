@@ -15,7 +15,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,14 +52,19 @@ fun HomeVolume() {
     val audio = LocalAudioEffectPlayer.current
     val spatialNavigator = LocalSpatialNavigator.current
     val uiState by CyberPrismStore.uiState.collectAsState()
+    var animPhase by remember { mutableFloatStateOf(0f) }
     val sceneController = remember { TopologySceneController() }
 
     LaunchedEffect(Unit) {
         CyberPrismStore.ensureInitialized(context)
         runCatching {
-            spatialNavigator.openWindowContainer("cyberprism_control", "control-main")
             spatialNavigator.openWindowContainer("cyberprism_copilot", "copilot-main")
+            spatialNavigator.openWindowContainer("cyberprism_control", "control-main")
         }
+    }
+
+    LaunchedEffect(Unit) {
+        sceneController.preloadAudioResources()
     }
 
     LaunchedEffect(uiState.autoPlay, uiState.snapshot?.scenarioId) {
@@ -67,10 +74,17 @@ fun HomeVolume() {
         }
     }
 
+    LaunchedEffect(uiState.challengeMode, uiState.snapshot?.scenarioId) {
+        while (uiState.challengeMode) {
+            delay(1000L)
+            CyberPrismStore.tickChallengeSecond()
+        }
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
-            delay(33L)
-            CyberPrismStore.advanceAnimation(0.025f)
+            delay(220L)
+            animPhase = (animPhase + 0.14f) % 1000f
         }
     }
 
@@ -80,9 +94,13 @@ fun HomeVolume() {
         }
     }
 
+    val framePhase = animPhase
     val snapshot = uiState.snapshot
     val selectedNode = snapshot?.nodes?.firstOrNull { it.id == snapshot.selectedNodeId }
     val activeScenario = uiState.activeScenario
+    val recommendedForSelected = snapshot?.recommendedCountermeasure?.takeIf { cm ->
+        selectedNode != null && selectedNode.id in cm.targetNodeIds
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         SpatialView(
@@ -124,35 +142,90 @@ fun HomeVolume() {
                 ) {
                     if (selectedNode != null) {
                         val badgeColor = nodeStateColor(selectedNode.state)
+                        val portPart = if (selectedNode.servicePort.isNotBlank()) " · ${selectedNode.servicePort}" else ""
                         Column(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0xEE0F172A))
+                                .background(Color(0xEE0B1426))
                                 .border(1.5.dp, badgeColor, RoundedCornerShape(14.dp))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = selectedNode.label,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(badgeColor.copy(alpha = 0.20f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = nodeStateLabel(selectedNode.state),
+                                        color = badgeColor,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
                             Text(
-                                text = selectedNode.label,
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
+                                text = "${selectedNode.role}$portPart · 关键度 ${selectedNode.criticality}/5",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 11.sp,
                             )
-                            Text(
-                                text = "${selectedNode.role} · ${nodeStateLabel(selectedNode.state)}",
-                                color = badgeColor,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Button(
+                                    onClick = {
+                                        audio.playSystem(SpatialSoundEffect.StateSuccess)
+                                        CyberPrismStore.isolateOrRestoreSelected()
+                                    },
+                                    size = ButtonDefaults.Small,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (selectedNode.state == NodeState.ISOLATED) {
+                                            Color(0xFF0F766E)
+                                        } else {
+                                            Color(0xFF1D4ED8)
+                                        },
+                                        contentColor = Color.White,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = if (selectedNode.state == NodeState.ISOLATED) "🔓 解隔" else "🛡 隔离盾",
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                                if (recommendedForSelected != null) {
+                                    Button(
+                                        onClick = {
+                                            audio.playSystem(SpatialSoundEffect.StateSuccess)
+                                            CyberPrismStore.applyCountermeasure(recommendedForSelected.id)
+                                        },
+                                        size = ButtonDefaults.Small,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFF7E22CE),
+                                            contentColor = Color.White,
+                                        ),
+                                    ) {
+                                        Text("⚡ 处置", fontSize = 11.sp)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             },
             initial = { content, attachments ->
-                sceneController.sync(content, uiState, attachments.entity("selected_callout"))
+                sceneController.sync(content, uiState, attachments.entity("selected_callout"), framePhase)
             },
             update = { content, attachments ->
-                sceneController.sync(content, uiState, attachments.entity("selected_callout"))
+                sceneController.sync(content, uiState, attachments.entity("selected_callout"), framePhase)
             },
         )
 
@@ -161,33 +234,65 @@ fun HomeVolume() {
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 16.dp)
+                .padding(horizontal = 24.dp, vertical = 14.dp)
                 .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xD80A1220))
+                .background(Color(0xDC08101E))
                 .border(1.dp, Color(0xFF1E3A5F), RoundedCornerShape(18.dp))
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "CyberPrism 灵境哨兵 · 全息网络战靶场",
+                    text = "CyberPrism 灵境哨兵 V2 · 全息网络战靶场",
                     color = Color(0xFF38BDF8),
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
                     text = activeScenario?.titleZh ?: "正在载入空间推演剧本...",
                     color = Color(0xFFE2E8F0),
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (uiState.challengeMode) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF7C2D12).copy(alpha = 0.72f))
+                            .border(1.dp, Color(0xFFFB923C), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "⏱ 迎战 ${uiState.waveCountdownSec}s",
+                            color = Color(0xFFFED7AA),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (uiState.spatialAudioEnabled) Color(0xFF0E7490).copy(alpha = 0.25f)
+                            else Color(0xFF1E293B)
+                        )
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = if (uiState.spatialAudioEnabled) "🔊 3D声场" else "🔇 静音",
+                        color = if (uiState.spatialAudioEnabled) Color(0xFF67E8F9) else Color(0xFF94A3B8),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
                 val health = snapshot?.healthScore ?: 100
                 val healthColor = when {
                     health >= 75 -> Color(0xFF1EE3CF)
@@ -198,12 +303,12 @@ fun HomeVolume() {
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(healthColor.copy(alpha = 0.16f))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
                 ) {
                     Text(
                         text = "健康度 $health%",
                         color = healthColor,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                     )
                 }
@@ -211,12 +316,12 @@ fun HomeVolume() {
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFF17253B))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
                 ) {
                     Text(
                         text = "步 ${snapshot?.currentStep ?: 0}/${snapshot?.totalSteps ?: 0}",
                         color = Color(0xFFE2E8F0),
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -227,12 +332,12 @@ fun HomeVolume() {
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = 20.dp, vertical = 18.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
                 .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xD80A1220))
+                .background(Color(0xDC08101E))
                 .border(1.dp, Color(0xFF1E3A5F), RoundedCornerShape(18.dp))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Button(
@@ -247,6 +352,19 @@ fun HomeVolume() {
                 ),
             ) {
                 Text("单步推演", fontSize = 12.sp)
+            }
+            Button(
+                onClick = {
+                    audio.playSystem(SpatialSoundEffect.OpClick)
+                    CyberPrismStore.toggleChallengeMode()
+                },
+                size = ButtonDefaults.Small,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (uiState.challengeMode) Color(0xFFC2410C) else Color(0xFF1E293B),
+                    contentColor = Color.White,
+                ),
+            ) {
+                Text(if (uiState.challengeMode) "停止迎战" else "⚡ 限时迎战", fontSize = 12.sp)
             }
             Button(
                 onClick = {

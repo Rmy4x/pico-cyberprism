@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,7 +75,7 @@ fun CopilotPanelWindow() {
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "空间声学遥测 · 节点诊断 · 攻击链解读",
+                    text = "HRTF 空间声场 · ATT&CK 取证 · 攻击链研判",
                     color = Color(0xFF94A3B8),
                     fontSize = 12.sp,
                 )
@@ -136,7 +137,7 @@ fun CopilotPanelWindow() {
             }
         }
 
-        // Spatial Audio Telemetry Card
+        // Native ObjectAudioComponent Spatial Telemetry Card
         val audioCue = snapshot?.lastAudioCue
         Column(
             modifier = Modifier
@@ -147,12 +148,34 @@ fun CopilotPanelWindow() {
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = "3D 空间声源遥测",
-                color = Color(0xFF38BDF8),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "3D 空间声源遥测",
+                    color = Color(0xFF38BDF8),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            if (uiState.spatialAudioEnabled) Color(0xFF0E7490).copy(alpha = 0.3f)
+                            else Color(0xFF334155)
+                        )
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = if (uiState.spatialAudioEnabled) "ObjectAudio HRTF 激活" else "声场已静音",
+                        color = if (uiState.spatialAudioEnabled) Color(0xFF67E8F9) else Color(0xFF94A3B8),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
             if (audioCue != null) {
                 val coord = String.format(
                     Locale.US,
@@ -161,14 +184,15 @@ fun CopilotPanelWindow() {
                     audioCue.emitterPos.y,
                     audioCue.emitterPos.z,
                 )
+                val targetPart = if (audioCue.targetNodeId.isNotBlank()) " · 节点 ${audioCue.targetNodeId}" else ""
                 Text(
-                    text = "信标: ${audioCue.cueType} · 坐标 $coord · 强度 ${(audioCue.intensity * 100).toInt()}%",
+                    text = "信标: ${audioCue.cueType}$targetPart · 坐标 $coord · 强度 ${(audioCue.intensity * 100).toInt()}%",
                     color = Color(0xFFE2E8F0),
                     fontSize = 12.sp,
                 )
             } else {
                 Text(
-                    text = "等待攻击脉冲触发空间定向音频信标...",
+                    text = "等待攻击脉冲触发 PICO 3D 空间声源信标...",
                     color = Color(0xFF94A3B8),
                     fontSize = 12.sp,
                 )
@@ -178,6 +202,7 @@ fun CopilotPanelWindow() {
         // Selected Node Detail Card
         if (selectedNode != null) {
             val stateColor = nodeStateColor(selectedNode.state)
+            val portPart = if (selectedNode.servicePort.isNotBlank()) " · 端口 ${selectedNode.servicePort}" else ""
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -200,7 +225,7 @@ fun CopilotPanelWindow() {
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "ID: ${selectedNode.id} · 角色: ${selectedNode.role} · 关键度 ${selectedNode.criticality}/5",
+                            text = "ID: ${selectedNode.id} · ${selectedNode.role}$portPart · 关键度 ${selectedNode.criticality}/5",
                             color = Color(0xFF94A3B8),
                             fontSize = 11.sp,
                         )
@@ -288,7 +313,7 @@ fun CopilotPanelWindow() {
             }
         }
 
-        // Incident Intelligence Feed
+        // Incident Intelligence Feed with MITRE ATT&CK & Forensic Logs
         Text(
             text = "实时态势研判流",
             color = Color(0xFFE2E8F0),
@@ -330,6 +355,21 @@ fun CopilotPanelWindow() {
                                 fontWeight = FontWeight.Bold,
                             )
                         }
+                        if (insight.mitreId.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFF1E293B))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = insight.mitreId,
+                                    color = Color(0xFFFDE68A),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
                     }
                     Text(
                         text = insight.messageZh,
@@ -337,6 +377,14 @@ fun CopilotPanelWindow() {
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     )
+                    if (insight.forensicLog.isNotBlank()) {
+                        Text(
+                            text = insight.forensicLog,
+                            color = Color(0xFF67E8F9),
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
                     Text(
                         text = insight.messageEn,
                         color = Color(0xFF94A3B8),

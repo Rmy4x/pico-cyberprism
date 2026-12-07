@@ -20,6 +20,9 @@ data class CyberPrismUiState(
     val autoPlay: Boolean = false,
     val showLabels: Boolean = true,
     val animPhase: Float = 0f,
+    val spatialAudioEnabled: Boolean = true,
+    val challengeMode: Boolean = false,
+    val waveCountdownSec: Int = 6,
 )
 
 /**
@@ -27,6 +30,7 @@ data class CyberPrismUiState(
  * with the Left Control Deck and Right AI Copilot Planar Windows.
  */
 object CyberPrismStore {
+    private const val CHALLENGE_WAVE_SECONDS = 6
     private var engine: CyberPrismEngine? = null
     private val _uiState = MutableStateFlow(CyberPrismUiState())
     val uiState: StateFlow<CyberPrismUiState> = _uiState.asStateFlow()
@@ -53,6 +57,8 @@ object CyberPrismStore {
             activeScenario = instance.getActiveScenario(),
             snapshot = snap,
             autoPlay = false,
+            challengeMode = false,
+            waveCountdownSec = CHALLENGE_WAVE_SECONDS,
         )
     }
 
@@ -71,6 +77,7 @@ object CyberPrismStore {
         _uiState.value = _uiState.value.copy(
             snapshot = snap,
             autoPlay = if (reachedEnd) false else _uiState.value.autoPlay,
+            challengeMode = if (reachedEnd) false else _uiState.value.challengeMode,
         )
     }
 
@@ -81,6 +88,8 @@ object CyberPrismStore {
         _uiState.value = _uiState.value.copy(
             snapshot = snap,
             autoPlay = false,
+            challengeMode = false,
+            waveCountdownSec = CHALLENGE_WAVE_SECONDS,
         )
     }
 
@@ -99,13 +108,76 @@ object CyberPrismStore {
     }
 
     @Synchronized
+    fun isolateNode(nodeId: String) {
+        val instance = engine ?: return
+        val snap = instance.isolateNode(nodeId)
+        _uiState.value = _uiState.value.copy(snapshot = snap)
+    }
+
+    @Synchronized
     fun toggleAutoPlay() {
         val current = _uiState.value
         val snap = current.snapshot
         if (snap != null && !current.autoPlay && snap.currentStep >= snap.totalSteps) {
             resetSimulation()
         }
-        _uiState.value = _uiState.value.copy(autoPlay = !_uiState.value.autoPlay)
+        val nextAuto = !current.autoPlay
+        _uiState.value = _uiState.value.copy(
+            autoPlay = nextAuto,
+            challengeMode = if (nextAuto) false else _uiState.value.challengeMode,
+        )
+    }
+
+    @Synchronized
+    fun toggleSpatialAudio() {
+        _uiState.value = _uiState.value.copy(spatialAudioEnabled = !_uiState.value.spatialAudioEnabled)
+    }
+
+    @Synchronized
+    fun toggleChallengeMode() {
+        val instance = engine ?: return
+        val current = _uiState.value
+        if (current.challengeMode) {
+            _uiState.value = current.copy(
+                challengeMode = false,
+                waveCountdownSec = CHALLENGE_WAVE_SECONDS,
+            )
+            return
+        }
+        val snap = instance.reset()
+        _uiState.value = current.copy(
+            snapshot = snap,
+            autoPlay = false,
+            challengeMode = true,
+            waveCountdownSec = CHALLENGE_WAVE_SECONDS,
+        )
+    }
+
+    @Synchronized
+    fun tickChallengeSecond() {
+        val current = _uiState.value
+        val snap = current.snapshot ?: return
+        if (!current.challengeMode) return
+        if (snap.currentStep >= snap.totalSteps) {
+            _uiState.value = current.copy(
+                challengeMode = false,
+                waveCountdownSec = CHALLENGE_WAVE_SECONDS,
+            )
+            return
+        }
+        val remaining = current.waveCountdownSec - 1
+        if (remaining > 0) {
+            _uiState.value = current.copy(waveCountdownSec = remaining)
+        } else {
+            val instance = engine ?: return
+            val nextSnap = instance.stepForward()
+            val finished = nextSnap.currentStep >= nextSnap.totalSteps
+            _uiState.value = _uiState.value.copy(
+                snapshot = nextSnap,
+                challengeMode = !finished,
+                waveCountdownSec = CHALLENGE_WAVE_SECONDS,
+            )
+        }
     }
 
     @Synchronized

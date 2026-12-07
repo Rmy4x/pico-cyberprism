@@ -32,7 +32,6 @@ import com.cyberprism.spatial.engine.NodeState
 import com.cyberprism.spatial.state.CyberPrismStore
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
-import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.platform.LocalAudioEffectPlayer
 import com.pico.spatial.ui.platform.SpatialSoundEffect
@@ -67,13 +66,13 @@ fun ControlDeckWindow() {
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "CyberPrism 控制台",
+                    text = "CyberPrism 控制台 V2",
                     color = Color(0xFF38BDF8),
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "场景推演 · 零信任主动防御",
+                    text = "场景推演 · 下一跳预测拦截",
                     color = Color(0xFF94A3B8),
                     fontSize = 12.sp,
                 )
@@ -161,6 +160,75 @@ fun ControlDeckWindow() {
             }
         }
 
+        // Next-Hop Predictive Threat Forecast Card
+        val forecast = snapshot?.nextStepForecast
+        if (forecast != null) {
+            val targetNode = snapshot.nodes.firstOrNull { it.id == forecast.targetId }
+            val sourceNode = snapshot.nodes.firstOrNull { it.id == forecast.sourceId }
+            val alreadyShielded = targetNode?.state == NodeState.ISOLATED
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (alreadyShielded) Color(0xFF0F2928) else Color(0xFF261A0A))
+                    .border(
+                        1.dp,
+                        if (alreadyShielded) Color(0xFF1EE3CF) else Color(0xFFFFB020),
+                        RoundedCornerShape(14.dp),
+                    )
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (alreadyShielded) "下一跳已设防 · Step ${forecast.step}" else "下一跳攻击预警 · Step ${forecast.step}",
+                        color = if (alreadyShielded) Color(0xFF1EE3CF) else Color(0xFFFFB020),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (forecast.mitreId.isNotBlank()) {
+                        Text(
+                            text = forecast.mitreId,
+                            color = Color(0xFFFDE68A),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Text(
+                    text = "${sourceNode?.label ?: forecast.sourceId} ➔ ${targetNode?.label ?: forecast.targetId} (预计 ${forecast.healthDelta}%)",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (!alreadyShielded) {
+                    Button(
+                        onClick = {
+                            audio.playSystem(SpatialSoundEffect.StateSuccess)
+                            CyberPrismStore.isolateNode(forecast.targetId)
+                        },
+                        size = ButtonDefaults.Small,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFD97706),
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        Text("🛡 预判隔离 ${targetNode?.label ?: forecast.targetId}", fontSize = 12.sp)
+                    }
+                } else {
+                    Text(
+                        text = "目标节点已开启零信任隔离盾，下一跳将触发自动预判拦截。",
+                        color = Color(0xFF99F6E4),
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+        }
+
         // Defense After-Action Report Card when scenario completes
         val report = snapshot?.defenseReport
         if (report != null) {
@@ -191,7 +259,7 @@ fun ControlDeckWindow() {
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "拦截 ${report.threatsMitigated} 次",
+                        text = "预判 ${report.proactiveInterceptions} · 总拦截 ${report.threatsMitigated}",
                         color = Color(0xFFE2E8F0),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -261,7 +329,7 @@ fun ControlDeckWindow() {
             }
         }
 
-        // Playback & Camera Controls
+        // Playback & Challenge Controls
         val stepText = if (snapshot != null) {
             "步骤 ${snapshot.currentStep} / ${snapshot.totalSteps}"
         } else {
@@ -294,16 +362,19 @@ fun ControlDeckWindow() {
             Button(
                 onClick = {
                     audio.playSystem(SpatialSoundEffect.OpClick)
-                    CyberPrismStore.toggleAutoPlay()
+                    CyberPrismStore.toggleChallengeMode()
                 },
                 size = ButtonDefaults.Small,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (uiState.autoPlay) Color(0xFFEA580C) else Color(0xFF1E293B),
+                    containerColor = if (uiState.challengeMode) Color(0xFFC2410C) else Color(0xFF1E293B),
                     contentColor = Color.White,
                 ),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1.1f),
             ) {
-                Text(if (uiState.autoPlay) "暂停自动" else "自动推演", fontSize = 12.sp)
+                Text(
+                    if (uiState.challengeMode) "迎战 ${uiState.waveCountdownSec}s" else "限时迎战(6s)",
+                    fontSize = 12.sp,
+                )
             }
             Button(
                 onClick = {
@@ -334,10 +405,10 @@ fun ControlDeckWindow() {
                     containerColor = Color(0xFF1D4ED8),
                     contentColor = Color.White,
                 ),
-                modifier = Modifier.weight(1.3f),
+                modifier = Modifier.weight(1.2f),
             ) {
                 val actionLabel = if (selectedNode?.state == NodeState.ISOLATED) {
-                    "解除隔离 ${selectedNode.label}"
+                    "解隔 ${selectedNode.label}"
                 } else {
                     "隔离选中节点"
                 }
@@ -346,15 +417,15 @@ fun ControlDeckWindow() {
             Button(
                 onClick = {
                     audio.playSystem(SpatialSoundEffect.OpClick)
-                    CyberPrismStore.toggleLabels()
+                    CyberPrismStore.toggleSpatialAudio()
                 },
                 size = ButtonDefaults.Small,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF1E293B),
-                    contentColor = Color(0xFFE2E8F0),
+                    containerColor = if (uiState.spatialAudioEnabled) Color(0xFF0E7490) else Color(0xFF1E293B),
+                    contentColor = Color.White,
                 ),
             ) {
-                Text(if (uiState.showLabels) "隐藏浮标" else "显示浮标", fontSize = 12.sp)
+                Text(if (uiState.spatialAudioEnabled) "3D声场开" else "3D声场关", fontSize = 12.sp)
             }
             Button(
                 onClick = {

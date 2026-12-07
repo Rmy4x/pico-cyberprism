@@ -1,64 +1,64 @@
-# CyberPrism 灵境哨兵 — PICO Space Program 2026 中国区参赛工程
+# CyberPrism 灵境哨兵 — PICO Space Program 2026 中国区参赛工程（V2.0）
 
 > 官网：<https://spaceprogram-cn.picoxr.com/>
+> 开源仓库：<https://github.com/Rmy4x/pico-cyberprism>
 > 报名与提交截止：**2026-12-19 09:00（北京时间）**
 > 主攻赛道：**PICO Spatial 空间应用（最佳 60,000 元 × 2 + Space Pro；优秀 10,000 元 × 5）**，并同步兼报 **跨赛道最佳创意创作者（10,000 元 × 5，学生优先）**。
 
 ---
 
 ## 1. 为什么做《CyberPrism 灵境哨兵》？（严格对齐官方 100 分评审表）
-| 评审维度 | 分值 | 本项目精准打分点 |
+| 评审维度 | 分值 | 本项目 V2.0 核心能力 |
 | :--- | :---: | :--- |
-| **01 / 创新** | **25** | 把传统平面网络安全/AI 沙箱监控仪表盘升级为 **3D 立体空间数字孪生攻防沙盘**，用手势/射线直接“拆节点、拉隔离盾” |
-| **02 / 功能设计** | **25** | 内置 **3 套可完整闭环推演的真实场景**（企业零信任内网、AI Agent 工具沙箱隔离、微服务雪崩排障），含 4 种交互对策、冷却时间、安全健康度评分与 AI Copilot 诊断 |
-| **03 / 界面视觉** | **15** | PICO OS 6 玻璃拟态多窗口 + 发光拓扑节点/攻击脉冲射线 + 状态色实时渐变（绿 -> 琥珀 -> 红 -> 蓝盾隔离） |
-| **04 / 交互体验** | **15** | **严格满足“多窗口是基本要求”**：4 个协同空间窗口（3D Volumetric 主舞台 + 控制甲板 + AI Copilot 诊断日志 + 实时 KPI HUD）+ 空间方位音频提示 + 手势/手柄捏合选点 |
-| **05 / 完成度与开源加分** | **10** | 完整闭环可用；将通用空间图谱协调模块 `CyberPrismEngine` + `MultiWindowLayoutSpec` 以 **Apache-2.0 协议开源**，拿满官方“可被其他开发者二次开发”额外加分 |
-| **06 / 路演表现** | **10** | 12/24 入围后，12/26 北京大钟寺现场 3 分钟“攻防推演 -> 瞬时立体阻断”一镜到底演示 |
+| **01 / 创新** | **25** | 把传统平面网络安全 / AI 沙箱监控仪表盘升级为 **3D 立体空间数字孪生攻防沙盘**，用手势 / 射线直接“预判拦截下一跳、拆节点、拉量子隔离盾” |
+| **02 / 功能设计** | **25** | 内置 **3 套可完整闭环推演的真实场景**（企业零信任内网、AI Agent 工具沙箱隔离、高并发微服务级联雪崩排障，共 32 个带 `service_port` 端口资产节点、13 个 MITRE ATT&CK / OWASP / SRE 实战步骤与等宽取证日志），支持 **下一跳预判隔离（Proactive Interception）**、**6 秒限时迎战（Challenge Mode）** 与 **S/A/B 演练结案战报** |
+| **03 / 界面视觉** | **15** | PICO OS 6 玻璃拟态三窗空间交互 + 水平双环旋转全息雷达底座 + 双色调高对比 PBR 金属机身与角色差异化拓扑建筑（黄金钻石库/防御塔/身份棱柱/蜜罐诱饵）+ 半透明青色立体力场隔离穹顶 + 原生 GPU 粒子火花与环境光尘 + 琥珀色下一跳预警弧线与攻击脉冲光球 |
+| **04 / 交互体验** | **15** | **严格满足“多窗口是基本要求”**：3D Volumetric 主舞台 + 左侧控制甲板 + 右侧 AI Copilot 诊断日志 + **3D 附着浮标内直达操作（`🛡 隔离盾` / `🔓 解隔` / `⚡ 处置`）** + **PICO 原生 `ObjectAudioComponent` 3D HRTF 空间方位音效**（7 路 48kHz PCM WAV 异步预加载）+ 手势拖拽旋转与双指捏合缩放 |
+| **05 / 完成度与开源加分** | **10** | 完整闭环可用、单测与 PICO 6.3.0 模拟器三场景全流程零崩溃/零 ANR 实测通过；开源核心空间引擎拿满官方二次开发加分 |
+| **06 / 路演表现** | **10** | 适配 3 分钟一镜到底现场路演：自动推演 -> 预判布防 -> 全息力场拦截 -> 结案评级战报 |
 
 ---
 
-## 2. Windows 11 + RTX 5050 一键初始化与运行（12/6 – 12/18 日程）
+## 2. V2.0 核心空间技术亮点
+- **原生 3D 空间音频（`ObjectAudioComponent` + HRTF）**：使用程序化合成的 7 路 48kHz 16-bit Mono PCM 空间音效资源（位于 `app/src/main/assets/Audio/`），在 `Dispatchers.IO` 异步预加载并标记全局生命周期，绑定 3D 声源信标跟随告警/处置节点空间发声，右侧诊断面板实时显示 `ObjectAudio HRTF 激活` 状态并支持一键开关 `3D声场`。
+- **多部件 PBR 角色建筑与力场穹顶**：严格按 PICO Spatial SDK 6.3.4 规范构建水平 XZ 全息雷达底座（`MeshResource.createTorus`）、`1400 lux` 主光 + `650 lux` 青色轮廓光 + 动态追踪 `PointLightComponent`；为 `ISOLATED` 节点叠加透明立体球形防护穹顶与双反向倾斜旋转盾环，并用 21 个 `.toGlobal()` 缓存原语网格实现零阻塞毫秒级切场景。
+- **原生 GPU 粒子系统（`ParticleComponent`）**：程序化生成 64×64 径向发光贴图，驱动高危节点告警火花爆发与全局全息微尘。
+- **MITRE ATT&CK 下一跳预判与 6 秒限时迎战**：控制甲板实时预测下一跳高危目标与风险分，支持单手点击琥珀色卡片 `🛡 预判隔离` 提前布防，也可开启 `限时迎战(6s)` 与 3D 浮标直达处置。
 
-### 第一步：本机环境初始化（在联网 PowerShell 中运行）
-1. 确保已安装 **Node.js 20+**（当前本机 `v24.19.0` 已就绪）、**Git**（已就绪）和 **Android Studio（2025.1+，含 Android 15 SDK 35 + PICO Spatial Plugin & Emulator）**。
-2. 运行初始化脚本自动安装 `@picoxr/pico-cli`、生成 PICO Spatial `volumetric` 工程并注入本仓库核心引擎：
+---
+
+## 3. V2.0 实机级空间渲染图库（PICO Emulator 6.3.0 实测）
+
+| 全局三窗布局与水平全息雷达底座 | 攻防对抗中：`App Cluster` 告警与 `IAM` 立体力场隔离盾 |
+| :---: | :---: |
+| ![全局三窗布局](docs/screenshots/01_overview.jpg) | ![攻防对抗与力场隔离](docs/screenshots/02_breach_shield.jpg) |
+
+| 全流程防御完成：`演练结案战报 · 评级 S` | 场景二：AI 智能体工具链沙箱隔离沙盘（3D 浮标直达处置） |
+| :---: | :---: |
+| ![S级结案战报](docs/screenshots/03_srank_report.jpg) | ![AI智能体沙箱场景](docs/screenshots/04_ai_sandbox.jpg) |
+
+| 场景三：高并发微服务级联雪崩排障（PgSQL 故障定位） |
+| :---: |
+| ![微服务级联雪崩场景](docs/screenshots/05_microservice_cascade.jpg) |
+
+---
+
+## 4. 本地构建、单元测试与 PICO 模拟器运行
 ```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\setup_pico_windows.ps1
-```
+cd app-spatial # 若已在仓库根目录则跳过
+.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon
 
-### 第二步：启动 PICO 模拟器并运行调试（无需物理头显）
-```powershell
-pico-cli emulator install
-pico-cli emulator create
-pico-cli emulator start --watch
-
-cd app-spatial
-.\gradlew assembleDebug
+# 启动 PICO Spatial 模拟器并安装运行 V2.0（versionCode = 2, versionName = "2.0"）
+pico-cli emulator start --avd CyberPrism_AVD --watch
 pico-cli app install .\app\build\outputs\apk\debug\app-debug.apk
 pico-cli app launch com.cyberprism.spatial
-pico-cli capture screenshot -o ..\preview.png
 ```
 
-### 第三步：提交 Vibe Lab 与大赛官网（12/19 09:00 前）
-1. **上传 Vibe Lab**（推荐命令行，或手动到 `https://developer-cn.picoxr.com/vibelab/myapp` 上传）：
-   - 应用名称：`CyberPrism 灵境哨兵`
-   - **描述最前面必须加上官方要求前缀**：`【PICO Space Program 参赛作品】`
-2. **官网提交表单**（`https://spaceprogram-cn.picoxr.com/` 点击“提交作品”，由队长填报）：
-   - 手机号
-   - 作品名称：`CyberPrism 灵境哨兵`
-   - 对应公开 GitHub 仓库链接：`https://github.com/<你的用户名>/pico-cyberprism`（开源还可拿官方完成度额外加分）
-   - 是否已提交 Vibe Lab：选择 **是**
-3. *可选加分项*：12/4 – 12/18 每周五/六/日可预约北京/上海/广州字节办公室线下真机调试验证手感。
-
----
-
-## 3. 本机真实编译与模拟器实测验收状态（已完成）
-- **原生空间应用工程**：[app-spatial](app-spatial)（基于 PICO Spatial SDK `6.3.4` + Jetpack Compose SpatialUI，Target/Compile SDK `35`）
-- **三窗空间架构**：
-  - 中央 `DefaultWindowContainer`（Volumetric `1100x900x900`）：[HomeVolume.kt](app-spatial/app/src/main/java/com/cyberprism/spatial/content/HomeVolume.kt) + [TopologySceneController.kt](app-spatial/app/src/main/java/com/cyberprism/spatial/ecs/TopologySceneController.kt)（12 节点/连线 3D 实体、点击选点、拖拽旋转、双指捏合缩放、空间音频与附着浮标）
-  - 左侧 `cyberprism_control`（Planar `480x740`）：[ControlDeckWindow.kt](app-spatial/app/src/main/java/com/cyberprism/spatial/content/ControlDeckWindow.kt)
-  - 右侧 `cyberprism_copilot`（Planar `480x740`）：[CopilotPanelWindow.kt](app-spatial/app/src/main/java/com/cyberprism/spatial/content/CopilotPanelWindow.kt)
-- **Gradle 构建与单测校验**：`.\gradlew.bat assembleDebug testDebugUnitTest` 实测 `BUILD SUCCESSFUL`，产出调试安装包 [app-debug.apk](app-spatial/app/build/outputs/apk/debug/app-debug.apk)（`34,409,306` 字节）。
-- **PICO Emulator 6.3.0 实机级运行截图**：已在 `CyberPrism_AVD` 上完成安装、`com.cyberprism.spatial` 启动与 `adb logcat -d -s AndroidRuntime:E` 零崩溃校验，空间渲染预览图见 [emulator_preview.png](emulator_preview.png)。
+### 实测验证结果（2026-12-07）
+- **单元测试与编译**：`.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon` —— `BUILD SUCCESSFUL`，`CyberPrismEngineTest` **5/5 全部通过**，0 Kotlin 弃用告警，产出 `app/build/outputs/apk/debug/app-debug.apk`（`35,060,166` 字节）。
+- **三场景全流程空间实测**：在 PICO Emulator 6.3.0（`CyberPrism_AVD`）完成全部 3 套场景端到端 UI + 3D 拓扑交互走查，日志检验 **0 `AndroidRuntime:E` 崩溃、0 ANR**。
+- **工程结构**：
+  - 中央 Volumetric 主舞台：[HomeVolume.kt](app/src/main/java/com/cyberprism/spatial/content/HomeVolume.kt) + [TopologySceneController.kt](app/src/main/java/com/cyberprism/spatial/ecs/TopologySceneController.kt)
+  - 左侧控制甲板：[ControlDeckWindow.kt](app/src/main/java/com/cyberprism/spatial/content/ControlDeckWindow.kt)
+  - 右侧 AI Copilot 诊断面板：[CopilotPanelWindow.kt](app/src/main/java/com/cyberprism/spatial/content/CopilotPanelWindow.kt)
+  - 推演引擎与状态库：[CyberPrismEngine.kt](app/src/main/java/com/cyberprism/spatial/engine/CyberPrismEngine.kt) + [CyberPrismStore.kt](app/src/main/java/com/cyberprism/spatial/state/CyberPrismStore.kt) + [scenarios.json](app/src/main/assets/scenarios.json)

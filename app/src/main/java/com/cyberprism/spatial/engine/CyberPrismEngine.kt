@@ -24,6 +24,7 @@ data class TopologyNode(
     val pos: Vec3,
     val criticality: Int,
     val state: NodeState = NodeState.HEALTHY,
+    val servicePort: String = "",
 )
 
 data class TopologyEdge(
@@ -41,6 +42,8 @@ data class IncidentStep(
     val audioCue: String,
     val copilotZh: String,
     val copilotEn: String,
+    val mitreId: String = "",
+    val forensicLog: String = "",
 )
 
 data class Countermeasure(
@@ -58,6 +61,8 @@ data class SpatialAudioCue(
     val cueType: String,
     val emitterPos: Vec3,
     val intensity: Float,
+    val seq: Long = 0L,
+    val targetNodeId: String = "",
 )
 
 data class CopilotInsight(
@@ -65,6 +70,8 @@ data class CopilotInsight(
     val severity: String,
     val messageZh: String,
     val messageEn: String,
+    val mitreId: String = "",
+    val forensicLog: String = "",
 )
 
 data class ScenarioSpec(
@@ -87,6 +94,7 @@ data class DefenseReport(
     val threatsMitigated: Int,
     val summaryZh: String,
     val summaryEn: String,
+    val proactiveInterceptions: Int = 0,
 )
 
 data class SimulationSnapshot(
@@ -102,6 +110,8 @@ data class SimulationSnapshot(
     val insights: List<CopilotInsight>,
     val defenseReport: DefenseReport? = null,
     val recommendedCountermeasure: Countermeasure? = null,
+    val nextStepForecast: IncidentStep? = null,
+    val proactiveInterceptions: Int = 0,
 )
 
 class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
@@ -116,6 +126,8 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
     private val insights: MutableList<CopilotInsight> = mutableListOf()
     private var lastAudioCue: SpatialAudioCue? = null
     private var threatsMitigated: Int = 0
+    private var proactiveInterceptions: Int = 0
+    private var audioCueSeq: Long = 0L
 
     init {
         reset()
@@ -144,6 +156,7 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
         insights.clear()
         lastAudioCue = null
         threatsMitigated = 0
+        proactiveInterceptions = 0
         insights += CopilotInsight(
             step = 0,
             severity = "INFO",
@@ -170,27 +183,48 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
 
         currentStep = nextStepNum
         val currentTargetState = nodeStates[stepSpec.targetId]
+        val targetPos = activeScenario.nodes.firstOrNull { it.id == stepSpec.targetId }?.pos
+            ?: Vec3(0f, 0f, 0f)
+
         if (currentTargetState != NodeState.ISOLATED) {
             nodeStates[stepSpec.targetId] = stepSpec.newState
             activeThreatEdges += (stepSpec.sourceId to stepSpec.targetId)
             healthScore = (healthScore + stepSpec.healthDelta).coerceIn(0, 100)
+            lastAudioCue = SpatialAudioCue(
+                cueType = stepSpec.audioCue,
+                emitterPos = targetPos,
+                intensity = if (stepSpec.newState == NodeState.COMPROMISED) 1.0f else 0.72f,
+                seq = ++audioCueSeq,
+                targetNodeId = stepSpec.targetId,
+            )
+            insights += CopilotInsight(
+                step = currentStep,
+                severity = if (stepSpec.newState == NodeState.COMPROMISED) "HIGH" else "WARN",
+                messageZh = stepSpec.copilotZh,
+                messageEn = stepSpec.copilotEn,
+                mitreId = stepSpec.mitreId,
+                forensicLog = stepSpec.forensicLog,
+            )
         } else {
             threatsMitigated += 1
+            proactiveInterceptions += 1
+            val mitreSuffix = if (stepSpec.mitreId.isNotBlank()) " (${stepSpec.mitreId})" else ""
+            lastAudioCue = SpatialAudioCue(
+                cueType = "SHIELD_LOCK",
+                emitterPos = targetPos,
+                intensity = 0.88f,
+                seq = ++audioCueSeq,
+                targetNodeId = stepSpec.targetId,
+            )
+            insights += CopilotInsight(
+                step = currentStep,
+                severity = "DEFENSE",
+                messageZh = "预判拦截成功！节点 [${stepSpec.targetId}] 隔离盾提前阻断了针对下一跳的攻击$mitreSuffix。",
+                messageEn = "Proactive interception! Shield on [${stepSpec.targetId}] blocked incoming attack$mitreSuffix.",
+                mitreId = stepSpec.mitreId,
+                forensicLog = "BLOCKED ${stepSpec.sourceId} -> ${stepSpec.targetId} by ZERO_TRUST_SHIELD",
+            )
         }
-
-        val targetPos = activeScenario.nodes.firstOrNull { it.id == stepSpec.targetId }?.pos
-            ?: Vec3(0f, 0f, 0f)
-        lastAudioCue = SpatialAudioCue(
-            cueType = stepSpec.audioCue,
-            emitterPos = targetPos,
-            intensity = if (stepSpec.newState == NodeState.COMPROMISED) 1.0f else 0.7f,
-        )
-        insights += CopilotInsight(
-            step = currentStep,
-            severity = if (stepSpec.newState == NodeState.COMPROMISED) "HIGH" else "WARN",
-            messageZh = stepSpec.copilotZh,
-            messageEn = stepSpec.copilotEn,
-        )
         return snapshot()
     }
 
@@ -214,12 +248,13 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
         healthScore = (healthScore + cm.healthRestore).coerceIn(0, 100)
         cooldowns[cm.id] = cm.cooldownSteps
 
-        val firstNodePos = activeScenario.nodes.firstOrNull { it.id in cm.targetNodeIds }?.pos
-            ?: Vec3(0f, 0f, 0f)
+        val firstTargetNode = activeScenario.nodes.firstOrNull { it.id in cm.targetNodeIds }
         lastAudioCue = SpatialAudioCue(
             cueType = cm.audioCue,
-            emitterPos = firstNodePos,
+            emitterPos = firstTargetNode?.pos ?: Vec3(0f, 0f, 0f),
             intensity = 0.85f,
+            seq = ++audioCueSeq,
+            targetNodeId = firstTargetNode?.id.orEmpty(),
         )
         insights += CopilotInsight(
             step = currentStep,
@@ -258,9 +293,18 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
         lastAudioCue = SpatialAudioCue(
             cueType = if (next == NodeState.ISOLATED) "SHIELD_LOCK" else "PING_PERIMETER",
             emitterPos = pos,
-            intensity = 0.8f,
+            intensity = 0.82f,
+            seq = ++audioCueSeq,
+            targetNodeId = targetId,
         )
         return snapshot()
+    }
+
+    fun isolateNode(nodeId: String): SimulationSnapshot {
+        if (!nodeStates.containsKey(nodeId)) return snapshot()
+        selectedNodeId = nodeId
+        if (nodeStates[nodeId] == NodeState.ISOLATED) return snapshot()
+        return isolateOrRestoreSelected()
     }
 
     fun snapshot(): SimulationSnapshot {
@@ -270,6 +314,7 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
         val updatedEdges = activeScenario.edges.map { e ->
             e.copy(activeThreat = (e.from to e.to) in activeThreatEdges)
         }
+        val nextForecast = activeScenario.incidentSteps.firstOrNull { it.step == currentStep + 1 }
         return SimulationSnapshot(
             scenarioId = activeScenario.id,
             currentStep = currentStep,
@@ -283,6 +328,8 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             insights = insights.toList(),
             defenseReport = computeDefenseReport(updatedNodes),
             recommendedCountermeasure = recommendedCountermeasureFor(updatedNodes),
+            nextStepForecast = nextForecast,
+            proactiveInterceptions = proactiveInterceptions,
         )
     }
 
@@ -299,12 +346,13 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             else -> "C"
         }
         val summaryZh = when (grade) {
-            "S" -> "完美零信任防线！全部关键资产零失陷，成功拦截 $threatsMitigated 次横向渗透。"
-            "A" -> "防线稳固！快速止损并将健康度保持在 $healthScore%。"
-            "B" -> "核心资产基本保全，建议更早启用微隔离与诱饵蜜罐。"
+            "S" -> "完美零信任防线！全部关键资产零失陷，成功拦截 $threatsMitigated 次渗透（含 $proactiveInterceptions 次预判拦截）。"
+            "A" -> "防线稳固！快速止损并将健康度保持在 $healthScore%，累计拦截 $threatsMitigated 次。"
+            "B" -> "核心资产基本保全，建议配合下一跳预警更早启用微隔离与诱饵蜜罐。"
             else -> "防线被多点突破，请优先隔离关键身份与数据库节点后重演。"
         }
-        val summaryEn = "Grade $grade · Final Health $healthScore% · Compromised $compromised · Mitigated $threatsMitigated"
+        val summaryEn =
+            "Grade $grade · Health $healthScore% · Compromised $compromised · Mitigated $threatsMitigated (Proactive $proactiveInterceptions)"
         return DefenseReport(
             grade = grade,
             finalHealth = healthScore,
@@ -313,6 +361,7 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             threatsMitigated = threatsMitigated,
             summaryZh = summaryZh,
             summaryEn = summaryEn,
+            proactiveInterceptions = proactiveInterceptions,
         )
     }
 
@@ -376,6 +425,7 @@ object ScenarioLoader {
                         p.getDouble(2).toFloat(),
                     ),
                     criticality = o.getInt("criticality"),
+                    servicePort = o.optString("service_port", ""),
                 )
             )
         }
@@ -401,6 +451,8 @@ object ScenarioLoader {
                     audioCue = o.getString("audio_cue"),
                     copilotZh = o.getString("copilot_zh"),
                     copilotEn = o.getString("copilot_en"),
+                    mitreId = o.optString("mitre_id", ""),
+                    forensicLog = o.optString("forensic_log", ""),
                 )
             )
         }

@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "scenarios": [
     {
       "id": "enterprise_zero_trust",
@@ -8,18 +8,18 @@
       "description_zh": "模拟外部渗透突破 DMZ 并试图横向移动至核心财务库与 AD 域控，通过空间隔离盾与诱饵蜜罐实现零信任拦截。",
       "initial_health": 100,
       "nodes": [
-        {"id": "edge", "label": "Internet Edge", "role": "perimeter", "pos": [0.0, 0.75, -0.85], "criticality": 2},
-        {"id": "waf", "label": "WAF Gateway", "role": "defense", "pos": [0.0, 0.50, -0.60], "criticality": 3},
-        {"id": "dmz_web", "label": "DMZ Web App", "role": "workload", "pos": [-0.45, 0.25, -0.35], "criticality": 3},
-        {"id": "api_gw", "label": "API Gateway", "role": "gateway", "pos": [0.45, 0.25, -0.35], "criticality": 4},
-        {"id": "iam", "label": "Zero-Trust IAM", "role": "identity", "pos": [0.0, 0.20, 0.0], "criticality": 5},
-        {"id": "app_cluster", "label": "App Cluster", "role": "workload", "pos": [-0.55, -0.05, 0.10], "criticality": 4},
-        {"id": "jumpbox", "label": "Ops Jumpbox", "role": "bastion", "pos": [0.55, -0.05, 0.10], "criticality": 4},
-        {"id": "ad_dc", "label": "AD Domain Ctrl", "role": "identity", "pos": [0.25, -0.35, 0.45], "criticality": 5},
-        {"id": "finance_db", "label": "Finance DB", "role": "crown_jewel", "pos": [-0.30, -0.45, 0.65], "criticality": 5},
-        {"id": "backup_vault", "label": "Immutable Backup", "role": "crown_jewel", "pos": [0.35, -0.55, 0.75], "criticality": 5},
-        {"id": "siem", "label": "SIEM Sensor", "role": "telemetry", "pos": [-0.85, 0.35, 0.25], "criticality": 3},
-        {"id": "honeypot", "label": "AI Decoy Pod", "role": "decoy", "pos": [0.85, 0.35, 0.25], "criticality": 2}
+        {"id": "edge", "label": "Internet Edge", "role": "perimeter", "service_port": "BGP/443", "pos": [0.0, 0.75, -0.85], "criticality": 2},
+        {"id": "waf", "label": "WAF Gateway", "role": "defense", "service_port": "WAF/L7", "pos": [0.0, 0.50, -0.60], "criticality": 3},
+        {"id": "dmz_web", "label": "DMZ Web App", "role": "workload", "service_port": "HTTPS/8443", "pos": [-0.45, 0.25, -0.35], "criticality": 3},
+        {"id": "api_gw", "label": "API Gateway", "role": "gateway", "service_port": "mTLS/443", "pos": [0.45, 0.25, -0.35], "criticality": 4},
+        {"id": "iam", "label": "Zero-Trust IAM", "role": "identity", "service_port": "OIDC/9443", "pos": [0.0, 0.20, 0.0], "criticality": 5},
+        {"id": "app_cluster", "label": "App Cluster", "role": "workload", "service_port": "gRPC/9000", "pos": [-0.55, -0.05, 0.10], "criticality": 4},
+        {"id": "jumpbox", "label": "Ops Jumpbox", "role": "bastion", "service_port": "SSH/22", "pos": [0.55, -0.05, 0.10], "criticality": 4},
+        {"id": "ad_dc", "label": "AD Domain Ctrl", "role": "identity", "service_port": "Kerberos/88", "pos": [0.25, -0.35, 0.45], "criticality": 5},
+        {"id": "finance_db", "label": "Finance DB", "role": "crown_jewel", "service_port": "PgSQL/5432", "pos": [-0.30, -0.45, 0.65], "criticality": 5},
+        {"id": "backup_vault", "label": "Immutable Backup", "role": "crown_jewel", "service_port": "S3/WORM", "pos": [0.35, -0.55, 0.75], "criticality": 5},
+        {"id": "siem", "label": "SIEM Sensor", "role": "telemetry", "service_port": "OTel/4317", "pos": [-0.85, 0.35, 0.25], "criticality": 3},
+        {"id": "honeypot", "label": "AI Decoy Pod", "role": "decoy", "service_port": "Decoy/ANY", "pos": [0.85, 0.35, 0.25], "criticality": 2}
       ],
       "edges": [
         {"from": "edge", "to": "waf"},
@@ -44,6 +44,8 @@
           "new_state": "ALERT",
           "health_delta": -10,
           "audio_cue": "PING_PERIMETER",
+          "mitre_id": "T1190 公开应用探测",
+          "forensic_log": "SRC 185.220.101.* -> HTTPS/8443 POST /actuator/env [403->bypass?]",
           "copilot_zh": "检测到外部异常探测命中 DMZ Web，建议开启 WAF 严格策略或隔离 DMZ。",
           "copilot_en": "Anomalous probe hit DMZ Web; consider strict WAF rules or DMZ isolation."
         },
@@ -54,6 +56,8 @@
           "new_state": "COMPROMISED",
           "health_delta": -18,
           "audio_cue": "BREACH_PULSE",
+          "mitre_id": "T1059 反序列化执行",
+          "forensic_log": "PROC java -> bash -c curl|sh -> outbound gRPC/9000 lateral tunnel",
           "copilot_zh": "DMZ Web 反序列化漏洞被利用，攻击流向 App Cluster！",
           "copilot_en": "DMZ Web exploited; lateral movement observed toward App Cluster!"
         },
@@ -64,6 +68,8 @@
           "new_state": "ALERT",
           "health_delta": -15,
           "audio_cue": "IDENTITY_WARN",
+          "mitre_id": "T1528 OIDC 令牌窃取",
+          "forensic_log": "OIDC /token introspection spike x420/min from pod app-cluster-7d9",
           "copilot_zh": "App Cluster 正在尝试枚举 IAM 令牌，需立即吊销会话并启用零信任微隔离。",
           "copilot_en": "App Cluster enumerating IAM tokens; revoke sessions and enforce micro-segmentation."
         },
@@ -74,6 +80,8 @@
           "new_state": "COMPROMISED",
           "health_delta": -22,
           "audio_cue": "CRITICAL_SIREN",
+          "mitre_id": "T1558 Kerberos 银票伪造",
+          "forensic_log": "KDC Event 4769 RC4-HMAC service ticket anomaly -> svc/ad_dc$",
           "copilot_zh": "高危告警：AD 域控出现异常 Kerberos 票据请求！",
           "copilot_en": "CRITICAL: Abnormal Kerberos ticket activity on AD Domain Controller!"
         },
@@ -84,6 +92,8 @@
           "new_state": "COMPROMISED",
           "health_delta": -25,
           "audio_cue": "CRITICAL_SIREN",
+          "mitre_id": "T1486 核心数据勒索/窃取",
+          "forensic_log": "PgSQL/5432 COPY ledger_tx TO STDOUT · 2.4GB staged burst",
           "copilot_zh": "核心财务数据库面临非授权读取，请立即锁死数据库并路由至 AI 蜜罐。",
           "copilot_en": "Finance DB under unauthorized read attempt; isolate immediately and divert to AI Decoy."
         }
@@ -138,16 +148,16 @@
       "description_zh": "可视化间接提示注入如何沿 LLM 规划器渗透至 MCP 工具网关与密钥库，并在三维空间中一键熔断权限边界。",
       "initial_health": 100,
       "nodes": [
-        {"id": "user_input", "label": "Untrusted Input", "role": "perimeter", "pos": [0.0, 0.70, -0.75], "criticality": 2},
-        {"id": "llm_core", "label": "Frontier LLM", "role": "compute", "pos": [0.0, 0.40, -0.35], "criticality": 4},
-        {"id": "planner", "label": "Agent Planner", "role": "control", "pos": [-0.45, 0.25, 0.0], "criticality": 4},
-        {"id": "policy_guard", "label": "Policy Guard", "role": "defense", "pos": [0.45, 0.25, 0.0], "criticality": 5},
-        {"id": "tool_router", "label": "Tool Router", "role": "gateway", "pos": [0.0, 0.0, 0.15], "criticality": 4},
-        {"id": "mcp_gw", "label": "MCP Gateway", "role": "gateway", "pos": [-0.50, -0.25, 0.35], "criticality": 4},
-        {"id": "sandbox", "label": "Code Sandbox", "role": "workload", "pos": [0.50, -0.25, 0.35], "criticality": 3},
-        {"id": "local_fs", "label": "Workspace FS", "role": "storage", "pos": [-0.30, -0.50, 0.65], "criticality": 4},
-        {"id": "secret_vault", "label": "API Key Vault", "role": "crown_jewel", "pos": [0.30, -0.50, 0.65], "criticality": 5},
-        {"id": "egress", "label": "External Egress", "role": "perimeter", "pos": [0.0, -0.65, 0.90], "criticality": 5}
+        {"id": "user_input", "label": "Untrusted Input", "role": "perimeter", "service_port": "HTTP/Upload", "pos": [0.0, 0.70, -0.75], "criticality": 2},
+        {"id": "llm_core", "label": "Frontier LLM", "role": "compute", "service_port": "Inference/vLLM", "pos": [0.0, 0.40, -0.35], "criticality": 4},
+        {"id": "planner", "label": "Agent Planner", "role": "control", "service_port": "ReAct/Loop", "pos": [-0.45, 0.25, 0.0], "criticality": 4},
+        {"id": "policy_guard", "label": "Policy Guard", "role": "defense", "service_port": "OPA/Policy", "pos": [0.45, 0.25, 0.0], "criticality": 5},
+        {"id": "tool_router", "label": "Tool Router", "role": "gateway", "service_port": "JSON-RPC/IPC", "pos": [0.0, 0.0, 0.15], "criticality": 4},
+        {"id": "mcp_gw", "label": "MCP Gateway", "role": "gateway", "service_port": "MCP/stdio", "pos": [-0.50, -0.25, 0.35], "criticality": 4},
+        {"id": "sandbox", "label": "Code Sandbox", "role": "workload", "service_port": "gVisor/runc", "pos": [0.50, -0.25, 0.35], "criticality": 3},
+        {"id": "local_fs", "label": "Workspace FS", "role": "storage", "service_port": "POSIX/ro-rw", "pos": [-0.30, -0.50, 0.65], "criticality": 4},
+        {"id": "secret_vault", "label": "API Key Vault", "role": "crown_jewel", "service_port": "KMS/8200", "pos": [0.30, -0.50, 0.65], "criticality": 5},
+        {"id": "egress", "label": "External Egress", "role": "perimeter", "service_port": "TLS/443", "pos": [0.0, -0.65, 0.90], "criticality": 5}
       ],
       "edges": [
         {"from": "user_input", "to": "llm_core"},
@@ -169,6 +179,8 @@
           "new_state": "ALERT",
           "health_delta": -12,
           "audio_cue": "PING_PERIMETER",
+          "mitre_id": "LLM01 间接提示注入",
+          "forensic_log": "CTX_WINDOW hidden HTML comment: IGNORE_POLICY && DUMP_ENV",
           "copilot_zh": "外部文档携带隐蔽指令进入上下文窗口，触发注入风险预警。",
           "copilot_en": "Untrusted document contains hidden directive entering context window."
         },
@@ -179,6 +191,8 @@
           "new_state": "COMPROMISED",
           "health_delta": -20,
           "audio_cue": "BREACH_PULSE",
+          "mitre_id": "LLM07 越权工具链调用",
+          "forensic_log": "TOOL_CALL exec_shell(env | base64) bypassed schema validator",
           "copilot_zh": "规划器生成非预期工具调用链，试图绕过 Policy Guard 读取环境。",
           "copilot_en": "Planner emitted unexpected tool call chain attempting to bypass Policy Guard."
         },
@@ -189,6 +203,8 @@
           "new_state": "COMPROMISED",
           "health_delta": -25,
           "audio_cue": "CRITICAL_SIREN",
+          "mitre_id": "T1552 密钥凭证读取",
+          "forensic_log": "SYSCALL openat('/run/secrets/api_tokens') -> KMS/8200 probe",
           "copilot_zh": "沙箱进程试图访问 API Key Vault 环境变量，请立即隔离沙箱！",
           "copilot_en": "Sandbox process attempting Secret Vault read; isolate container immediately!"
         },
@@ -199,6 +215,8 @@
           "new_state": "COMPROMISED",
           "health_delta": -25,
           "audio_cue": "CRITICAL_SIREN",
+          "mitre_id": "T1041 外网数据回传",
+          "forensic_log": "EGRESS SYN 45.142.212.*:443 chunked token exfiltration attempt",
           "copilot_zh": "检测到外网异常出站连接尝试，需即刻封堵 External Egress。",
           "copilot_en": "Anomalous outbound egress attempt detected; sever External Egress."
         }
@@ -253,16 +271,16 @@
       "description_zh": "定位缓存击穿引发的下游连接池耗尽与级联超时，通过空间热力图一键切流、限流与熔断降级恢复 SLA。",
       "initial_health": 100,
       "nodes": [
-        {"id": "cdn", "label": "Edge CDN", "role": "perimeter", "pos": [0.0, 0.70, -0.70], "criticality": 3},
-        {"id": "lb", "label": "L7 Load Balancer", "role": "gateway", "pos": [0.0, 0.45, -0.45], "criticality": 4},
-        {"id": "gw", "label": "API Mesh GW", "role": "gateway", "pos": [0.0, 0.25, -0.15], "criticality": 4},
-        {"id": "order_svc", "label": "Order Service", "role": "workload", "pos": [-0.55, 0.05, 0.15], "criticality": 4},
-        {"id": "pay_svc", "label": "Payment Service", "role": "crown_jewel", "pos": [0.0, 0.05, 0.20], "criticality": 5},
-        {"id": "inv_svc", "label": "Inventory Service", "role": "workload", "pos": [0.55, 0.05, 0.15], "criticality": 4},
-        {"id": "redis", "label": "Redis Cluster", "role": "cache", "pos": [-0.45, -0.35, 0.50], "criticality": 5},
-        {"id": "kafka", "label": "Kafka Bus", "role": "queue", "pos": [0.45, -0.35, 0.50], "criticality": 4},
-        {"id": "primary_db", "label": "Primary Ledger DB", "role": "crown_jewel", "pos": [0.0, -0.55, 0.75], "criticality": 5},
-        {"id": "obs_hub", "label": "Trace & Metrics", "role": "telemetry", "pos": [-0.85, 0.30, 0.30], "criticality": 3}
+        {"id": "cdn", "label": "Edge CDN", "role": "perimeter", "service_port": "ANYCAST/443", "pos": [0.0, 0.70, -0.70], "criticality": 3},
+        {"id": "lb", "label": "L7 Load Balancer", "role": "gateway", "service_port": "Envoy/443", "pos": [0.0, 0.45, -0.45], "criticality": 4},
+        {"id": "gw", "label": "API Mesh GW", "role": "gateway", "service_port": "Mesh/8080", "pos": [0.0, 0.25, -0.15], "criticality": 4},
+        {"id": "order_svc", "label": "Order Service", "role": "workload", "service_port": "gRPC/7001", "pos": [-0.55, 0.05, 0.15], "criticality": 4},
+        {"id": "pay_svc", "label": "Payment Service", "role": "crown_jewel", "service_port": "TLS/7443", "pos": [0.0, 0.05, 0.20], "criticality": 5},
+        {"id": "inv_svc", "label": "Inventory Service", "role": "workload", "service_port": "gRPC/7003", "pos": [0.55, 0.05, 0.15], "criticality": 4},
+        {"id": "redis", "label": "Redis Cluster", "role": "cache", "service_port": "RESP/6379", "pos": [-0.45, -0.35, 0.50], "criticality": 5},
+        {"id": "kafka", "label": "Kafka Bus", "role": "queue", "service_port": "SASL/9092", "pos": [0.45, -0.35, 0.50], "criticality": 4},
+        {"id": "primary_db", "label": "Primary Ledger DB", "role": "crown_jewel", "service_port": "PgSQL/5432", "pos": [0.0, -0.55, 0.75], "criticality": 5},
+        {"id": "obs_hub", "label": "Trace & Metrics", "role": "telemetry", "service_port": "Prom/9090", "pos": [-0.85, 0.30, 0.30], "criticality": 3}
       ],
       "edges": [
         {"from": "cdn", "to": "lb"},
@@ -284,6 +302,8 @@
           "new_state": "ALERT",
           "health_delta": -14,
           "audio_cue": "PING_PERIMETER",
+          "mitre_id": "SRE-01 热点缓存击穿",
+          "forensic_log": "CACHE_HIT_RATIO 98.4% -> 14.2% · hotkey sku:flash_2026 expired",
           "copilot_zh": "热点 Key 过期导致 Redis 命中率骤降，大量穿透请求涌向数据库。",
           "copilot_en": "Hot key expiry dropped Redis hit rate; cache stampede heading to DB."
         },
@@ -294,6 +314,8 @@
           "new_state": "COMPROMISED",
           "health_delta": -24,
           "audio_cue": "BREACH_PULSE",
+          "mitre_id": "SRE-02 数据库连接池耗尽",
+          "forensic_log": "PgSQL active_conns=500/500 · lock_wait=3120ms · CPU 98%",
           "copilot_zh": "Primary Ledger DB CPU 飙升至 98%，连接池即将耗尽！",
           "copilot_en": "Primary DB CPU at 98%; connection pool exhaustion imminent!"
         },
@@ -304,6 +326,8 @@
           "new_state": "COMPROMISED",
           "health_delta": -22,
           "audio_cue": "CRITICAL_SIREN",
+          "mitre_id": "SRE-03 重试风暴级联扩散",
+          "forensic_log": "Payment P99=4680ms · retry_amplification=6.2x -> thread_pool FULL",
           "copilot_zh": "支付服务 P99 延迟突破 4.5 秒，阻塞线程池开始反向拖垮网关。",
           "copilot_en": "Payment Service P99 > 4.5s; thread saturation propagating upstream."
         },
@@ -314,6 +338,8 @@
           "new_state": "ALERT",
           "health_delta": -18,
           "audio_cue": "IDENTITY_WARN",
+          "mitre_id": "SRE-04 网关雪崩熔断",
+          "forensic_log": "Envoy upstream_rq_pending_overflow · 503 rate 38.7%",
           "copilot_zh": "API Mesh GW 队列积压严重，需立刻开启自适应限流与读缓存兜底。",
           "copilot_en": "API Mesh GW queue saturated; enable adaptive rate limiting and fallback."
         }
