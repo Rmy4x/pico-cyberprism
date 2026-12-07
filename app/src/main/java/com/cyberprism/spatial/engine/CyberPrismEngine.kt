@@ -84,7 +84,10 @@ data class ScenarioSpec(
     val edges: List<TopologyEdge>,
     val incidentSteps: List<IncidentStep>,
     val countermeasures: List<Countermeasure>,
+    val shieldBudget: Int = DEFAULT_SHIELD_BUDGET,
 )
+
+const val DEFAULT_SHIELD_BUDGET = 3
 
 data class DefenseReport(
     val grade: String,
@@ -112,6 +115,8 @@ data class SimulationSnapshot(
     val recommendedCountermeasure: Countermeasure? = null,
     val nextStepForecast: IncidentStep? = null,
     val proactiveInterceptions: Int = 0,
+    val shieldBudget: Int = DEFAULT_SHIELD_BUDGET,
+    val activeShields: Int = 0,
 )
 
 class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
@@ -128,6 +133,8 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
     private var threatsMitigated: Int = 0
     private var proactiveInterceptions: Int = 0
     private var audioCueSeq: Long = 0L
+    private val manualShields: MutableSet<String> = mutableSetOf()
+    private val preIsolationStates: MutableMap<String, NodeState> = mutableMapOf()
 
     init {
         reset()
@@ -157,6 +164,8 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
         lastAudioCue = null
         threatsMitigated = 0
         proactiveInterceptions = 0
+        manualShields.clear()
+        preIsolationStates.clear()
         insights += CopilotInsight(
             step = 0,
             severity = "INFO",
@@ -182,11 +191,15 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             ?: return snapshot()
 
         currentStep = nextStepNum
-        val currentTargetState = nodeStates[stepSpec.targetId]
+        val blockedAtId = when {
+            nodeStates[stepSpec.targetId] == NodeState.ISOLATED -> stepSpec.targetId
+            nodeStates[stepSpec.sourceId] == NodeState.ISOLATED -> stepSpec.sourceId
+            else -> null
+        }
         val targetPos = activeScenario.nodes.firstOrNull { it.id == stepSpec.targetId }?.pos
             ?: Vec3(0f, 0f, 0f)
 
-        if (currentTargetState != NodeState.ISOLATED) {
+        if (blockedAtId == null) {
             nodeStates[stepSpec.targetId] = stepSpec.newState
             activeThreatEdges += (stepSpec.sourceId to stepSpec.targetId)
             healthScore = (healthScore + stepSpec.healthDelta).coerceIn(0, 100)
@@ -209,20 +222,29 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             threatsMitigated += 1
             proactiveInterceptions += 1
             val mitreSuffix = if (stepSpec.mitreId.isNotBlank()) " (${stepSpec.mitreId})" else ""
+            val blockedAtSource = blockedAtId != stepSpec.targetId
             lastAudioCue = SpatialAudioCue(
                 cueType = "SHIELD_LOCK",
-                emitterPos = targetPos,
+                emitterPos = activeScenario.nodes.firstOrNull { it.id == blockedAtId }?.pos ?: targetPos,
                 intensity = 0.88f,
                 seq = ++audioCueSeq,
-                targetNodeId = stepSpec.targetId,
+                targetNodeId = blockedAtId,
             )
             insights += CopilotInsight(
                 step = currentStep,
                 severity = "DEFENSE",
-                messageZh = "预判拦截成功！节点 [${stepSpec.targetId}] 隔离盾提前阻断了针对下一跳的攻击$mitreSuffix。",
-                messageEn = "Proactive interception! Shield on [${stepSpec.targetId}] blocked incoming attack$mitreSuffix.",
+                messageZh = if (blockedAtSource) {
+                    "源头封堵成功！节点 [$blockedAtId] 隔离盾切断了发往 [${stepSpec.targetId}] 的横向移动$mitreSuffix。"
+                } else {
+                    "预判拦截成功！节点 [${stepSpec.targetId}] 隔离盾提前阻断了针对下一跳的攻击$mitreSuffix。"
+                },
+                messageEn = if (blockedAtSource) {
+                    "Source contained! Shield on [$blockedAtId] cut lateral movement toward [${stepSpec.targetId}]$mitreSuffix."
+                } else {
+                    "Proactive interception! Shield on [${stepSpec.targetId}] blocked incoming attack$mitreSuffix."
+                },
                 mitreId = stepSpec.mitreId,
-                forensicLog = "BLOCKED ${stepSpec.sourceId} -> ${stepSpec.targetId} by ZERO_TRUST_SHIELD",
+                forensicLog = "BLOCKED ${stepSpec.sourceId} -> ${stepSpec.targetId} by ZERO_TRUST_SHIELD@$blockedAtId",
             )
         }
         return snapshot()
@@ -235,17 +257,28 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             return snapshot()
         }
 
+        var remediated = false
         cm.targetNodeIds.forEach { nid ->
-            if (nodeStates.containsKey(nid)) {
-                nodeStates[nid] = cm.effectState
+            val current = nodeStates[nid] ?: return@forEach
+            if (current == NodeState.ALERT || current == NodeState.COMPROMISED) remediated = true
+            when {
+                current == NodeState.ISOLATED && cm.effectState == NodeState.HEALTHY ->
+                    preIsolationStates[nid] = NodeState.HEALTHY
+                current != NodeState.ISOLATED && cm.effectState == NodeState.ISOLATED -> {
+                    preIsolationStates[nid] = current
+                    nodeStates[nid] = NodeState.ISOLATED
+                }
+                current != NodeState.ISOLATED -> nodeStates[nid] = cm.effectState
             }
-            val before = activeThreatEdges.size
-            activeThreatEdges.removeIf { it.first == nid || it.second == nid }
-            if (activeThreatEdges.size < before) {
-                threatsMitigated += (before - activeThreatEdges.size)
+            val removed = removeThreatEdgesTouching(nid)
+            if (removed > 0) {
+                remediated = true
+                threatsMitigated += removed
             }
         }
-        healthScore = (healthScore + cm.healthRestore).coerceIn(0, 100)
+        if (remediated) {
+            healthScore = (healthScore + cm.healthRestore).coerceIn(0, 100)
+        }
         cooldowns[cm.id] = cm.cooldownSteps
 
         val firstTargetNode = activeScenario.nodes.firstOrNull { it.id in cm.targetNodeIds }
@@ -259,8 +292,16 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
         insights += CopilotInsight(
             step = currentStep,
             severity = "DEFENSE",
-            messageZh = "已执行对策「${cm.labelZh}」，系统健康度恢复至 $healthScore%。",
-            messageEn = "Applied '${cm.labelEn}'; health restored to $healthScore%.",
+            messageZh = if (remediated) {
+                "已执行对策「${cm.labelZh}」，系统健康度恢复至 $healthScore%。"
+            } else {
+                "已执行预防性对策「${cm.labelZh}」，目标暂无失陷，不计入健康度恢复。"
+            },
+            messageEn = if (remediated) {
+                "Applied '${cm.labelEn}'; health restored to $healthScore%."
+            } else {
+                "Applied preventive '${cm.labelEn}'; no active threat, health unchanged."
+            },
         )
         return snapshot()
     }
@@ -268,36 +309,52 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
     fun isolateOrRestoreSelected(): SimulationSnapshot {
         val targetId = selectedNodeId ?: return snapshot()
         val current = nodeStates[targetId] ?: return snapshot()
-        val next = if (current == NodeState.ISOLATED) NodeState.HEALTHY else NodeState.ISOLATED
-        nodeStates[targetId] = next
-        if (next == NodeState.ISOLATED) {
-            val before = activeThreatEdges.size
-            activeThreatEdges.removeIf { it.first == targetId || it.second == targetId }
-            threatsMitigated += (before - activeThreatEdges.size).coerceAtLeast(1)
-            healthScore = (healthScore + 6).coerceIn(0, 100)
-            insights += CopilotInsight(
-                step = currentStep,
-                severity = "DEFENSE",
-                messageZh = "已手动为节点 [$targetId] 启用空间零信任隔离盾。",
-                messageEn = "Isolated node [$targetId] with manual zero-trust shield.",
-            )
-        } else {
-            insights += CopilotInsight(
-                step = currentStep,
-                severity = "INFO",
-                messageZh = "已解除节点 [$targetId] 隔离状态，恢复流量观测。",
-                messageEn = "Restored node [$targetId] back to normal inspection.",
-            )
-        }
         val pos = activeScenario.nodes.firstOrNull { it.id == targetId }?.pos ?: Vec3(0f, 0f, 0f)
-        lastAudioCue = SpatialAudioCue(
-            cueType = if (next == NodeState.ISOLATED) "SHIELD_LOCK" else "PING_PERIMETER",
-            emitterPos = pos,
-            intensity = 0.82f,
-            seq = ++audioCueSeq,
-            targetNodeId = targetId,
+        if (current == NodeState.ISOLATED) {
+            val restored = preIsolationStates.remove(targetId) ?: NodeState.HEALTHY
+            nodeStates[targetId] = restored
+            manualShields.remove(targetId)
+            insights += CopilotInsight(
+                step = currentStep,
+                severity = if (restored == NodeState.HEALTHY) "INFO" else "WARN",
+                messageZh = "已解除节点 [$targetId] 隔离状态，恢复为 ${restored.name}，恢复流量观测。",
+                messageEn = "Restored node [$targetId] to ${restored.name} for normal inspection.",
+            )
+            lastAudioCue = SpatialAudioCue("PING_PERIMETER", pos, 0.82f, ++audioCueSeq, targetId)
+            return snapshot()
+        }
+        val budget = activeScenario.shieldBudget
+        if (manualShields.size >= budget) {
+            insights += CopilotInsight(
+                step = currentStep,
+                severity = "WARN",
+                messageZh = "隔离盾配额已用尽（${manualShields.size}/$budget），请先解除其他节点隔离或改用对策处置。",
+                messageEn = "Shield budget exhausted (${manualShields.size}/$budget). Release a shield or use a countermeasure.",
+            )
+            return snapshot()
+        }
+        preIsolationStates[targetId] = current
+        manualShields += targetId
+        nodeStates[targetId] = NodeState.ISOLATED
+        val removed = removeThreatEdgesTouching(targetId)
+        if (removed > 0) {
+            threatsMitigated += removed
+            healthScore = (healthScore + 6).coerceIn(0, 100)
+        }
+        insights += CopilotInsight(
+            step = currentStep,
+            severity = "DEFENSE",
+            messageZh = "已手动为节点 [$targetId] 启用空间零信任隔离盾（${manualShields.size}/$budget）。",
+            messageEn = "Isolated node [$targetId] with manual zero-trust shield (${manualShields.size}/$budget).",
         )
+        lastAudioCue = SpatialAudioCue("SHIELD_LOCK", pos, 0.82f, ++audioCueSeq, targetId)
         return snapshot()
+    }
+
+    private fun removeThreatEdgesTouching(nodeId: String): Int {
+        val before = activeThreatEdges.size
+        activeThreatEdges.removeIf { it.first == nodeId || it.second == nodeId }
+        return before - activeThreatEdges.size
     }
 
     fun isolateNode(nodeId: String): SimulationSnapshot {
@@ -330,6 +387,8 @@ class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
             recommendedCountermeasure = recommendedCountermeasureFor(updatedNodes),
             nextStepForecast = nextForecast,
             proactiveInterceptions = proactiveInterceptions,
+            shieldBudget = activeScenario.shieldBudget,
+            activeShields = manualShields.size,
         )
     }
 
@@ -405,6 +464,7 @@ object ScenarioLoader {
                 edges = parseEdges(s.getJSONArray("edges")),
                 incidentSteps = parseSteps(s.getJSONArray("incident_steps")),
                 countermeasures = parseCountermeasures(s.getJSONArray("countermeasures")),
+                shieldBudget = s.optInt("shield_budget", DEFAULT_SHIELD_BUDGET),
             )
         }
         return result

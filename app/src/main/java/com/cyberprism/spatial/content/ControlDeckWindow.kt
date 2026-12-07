@@ -165,7 +165,9 @@ fun ControlDeckWindow() {
         if (forecast != null) {
             val targetNode = snapshot.nodes.firstOrNull { it.id == forecast.targetId }
             val sourceNode = snapshot.nodes.firstOrNull { it.id == forecast.sourceId }
-            val alreadyShielded = targetNode?.state == NodeState.ISOLATED
+            val sourceShielded = sourceNode?.state == NodeState.ISOLATED
+            val alreadyShielded = targetNode?.state == NodeState.ISOLATED || sourceShielded
+            val shieldsFull = snapshot.activeShields >= snapshot.shieldBudget
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -205,7 +207,13 @@ fun ControlDeckWindow() {
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                if (!alreadyShielded) {
+                if (!alreadyShielded && shieldsFull) {
+                    Text(
+                        text = "隔离盾配额已满（${snapshot.activeShields}/${snapshot.shieldBudget}），请先解隔其他节点或执行对策。",
+                        color = Color(0xFFFCA5A5),
+                        fontSize = 11.sp,
+                    )
+                } else if (!alreadyShielded) {
                     Button(
                         onClick = {
                             audio.playSystem(SpatialSoundEffect.StateSuccess)
@@ -217,11 +225,18 @@ fun ControlDeckWindow() {
                             contentColor = Color.White,
                         ),
                     ) {
-                        Text("🛡 预判隔离 ${targetNode?.label ?: forecast.targetId}", fontSize = 12.sp)
+                        Text(
+                            "🛡 预判隔离 ${targetNode?.label ?: forecast.targetId} (${snapshot.activeShields}/${snapshot.shieldBudget})",
+                            fontSize = 12.sp,
+                        )
                     }
                 } else {
                     Text(
-                        text = "目标节点已开启零信任隔离盾，下一跳将触发自动预判拦截。",
+                        text = if (sourceShielded) {
+                            "攻击源节点已被隔离，下一跳横向移动将在源头被封堵。"
+                        } else {
+                            "目标节点已开启零信任隔离盾，下一跳将触发自动预判拦截。"
+                        },
                         color = Color(0xFF99F6E4),
                         fontSize = 11.sp,
                     )
@@ -410,7 +425,7 @@ fun ControlDeckWindow() {
                 val actionLabel = if (selectedNode?.state == NodeState.ISOLATED) {
                     "解隔 ${selectedNode.label}"
                 } else {
-                    "隔离选中节点"
+                    "隔离选中节点 (${snapshot?.activeShields ?: 0}/${snapshot?.shieldBudget ?: 0})"
                 }
                 Text(actionLabel, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

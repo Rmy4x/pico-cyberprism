@@ -1,8 +1,12 @@
-package com.cyberprism.engine
+package com.cyberprism.spatial.engine
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
- * Reusable spatial topology & incident-response simulation engine.
- * Licensed under Apache-2.0 as an open-source spatial workbench module.
+ * Core 3D security topology and incident-response simulation engine for CyberPrism.
+ * Adapted from the Apache-2.0 CyberPrism core module.
  */
 data class Vec3(val x: Float, val y: Float, val z: Float)
 
@@ -20,6 +24,7 @@ data class TopologyNode(
     val pos: Vec3,
     val criticality: Int,
     val state: NodeState = NodeState.HEALTHY,
+    val servicePort: String = "",
 )
 
 data class TopologyEdge(
@@ -37,6 +42,8 @@ data class IncidentStep(
     val audioCue: String,
     val copilotZh: String,
     val copilotEn: String,
+    val mitreId: String = "",
+    val forensicLog: String = "",
 )
 
 data class Countermeasure(
@@ -54,6 +61,8 @@ data class SpatialAudioCue(
     val cueType: String,
     val emitterPos: Vec3,
     val intensity: Float,
+    val seq: Long = 0L,
+    val targetNodeId: String = "",
 )
 
 data class CopilotInsight(
@@ -61,6 +70,8 @@ data class CopilotInsight(
     val severity: String,
     val messageZh: String,
     val messageEn: String,
+    val mitreId: String = "",
+    val forensicLog: String = "",
 )
 
 data class ScenarioSpec(
@@ -73,6 +84,20 @@ data class ScenarioSpec(
     val edges: List<TopologyEdge>,
     val incidentSteps: List<IncidentStep>,
     val countermeasures: List<Countermeasure>,
+    val shieldBudget: Int = DEFAULT_SHIELD_BUDGET,
+)
+
+const val DEFAULT_SHIELD_BUDGET = 3
+
+data class DefenseReport(
+    val grade: String,
+    val finalHealth: Int,
+    val compromisedCount: Int,
+    val isolatedCount: Int,
+    val threatsMitigated: Int,
+    val summaryZh: String,
+    val summaryEn: String,
+    val proactiveInterceptions: Int = 0,
 )
 
 data class SimulationSnapshot(
@@ -86,9 +111,15 @@ data class SimulationSnapshot(
     val cooldowns: Map<String, Int>,
     val lastAudioCue: SpatialAudioCue?,
     val insights: List<CopilotInsight>,
+    val defenseReport: DefenseReport? = null,
+    val recommendedCountermeasure: Countermeasure? = null,
+    val nextStepForecast: IncidentStep? = null,
+    val proactiveInterceptions: Int = 0,
+    val shieldBudget: Int = DEFAULT_SHIELD_BUDGET,
+    val activeShields: Int = 0,
 )
 
-class CyberPrismEngine(scenarios: List<ScenarioSpec>) {
+class CyberPrismEngine(private val scenarios: List<ScenarioSpec>) {
     private val scenarioMap: Map<String, ScenarioSpec> = scenarios.associateBy { it.id }
     private var activeScenario: ScenarioSpec = scenarios.first()
     private var currentStep: Int = 0
@@ -99,10 +130,19 @@ class CyberPrismEngine(scenarios: List<ScenarioSpec>) {
     private val cooldowns: MutableMap<String, Int> = mutableMapOf()
     private val insights: MutableList<CopilotInsight> = mutableListOf()
     private var lastAudioCue: SpatialAudioCue? = null
+    private var threatsMitigated: Int = 0
+    private var proactiveInterceptions: Int = 0
+    private var audioCueSeq: Long = 0L
+    private val manualShields: MutableSet<String> = mutableSetOf()
+    private val preIsolationStates: MutableMap<String, NodeState> = mutableMapOf()
 
     init {
         reset()
     }
+
+    fun listScenarios(): List<ScenarioSpec> = scenarios
+
+    fun getActiveScenario(): ScenarioSpec = activeScenario
 
     fun listScenarioIds(): List<String> = scenarioMap.keys.toList()
 
@@ -122,6 +162,10 @@ class CyberPrismEngine(scenarios: List<ScenarioSpec>) {
         cooldowns.clear()
         insights.clear()
         lastAudioCue = null
+        threatsMitigated = 0
+        proactiveInterceptions = 0
+        manualShields.clear()
+        preIsolationStates.clear()
         insights += CopilotInsight(
             step = 0,
             severity = "INFO",
@@ -139,32 +183,70 @@ class CyberPrismEngine(scenarios: List<ScenarioSpec>) {
     }
 
     fun stepForward(): SimulationSnapshot {
-        cooldowns.replaceAll { _, rem -> (rem - 1).coerceAtLeast(0) }
+        for (key in cooldowns.keys.toList()) {
+            cooldowns[key] = ((cooldowns[key] ?: 0) - 1).coerceAtLeast(0)
+        }
         val nextStepNum = currentStep + 1
         val stepSpec = activeScenario.incidentSteps.firstOrNull { it.step == nextStepNum }
             ?: return snapshot()
 
         currentStep = nextStepNum
-        val currentTargetState = nodeStates[stepSpec.targetId]
-        if (currentTargetState != NodeState.ISOLATED) {
+        val blockedAtId = when {
+            nodeStates[stepSpec.targetId] == NodeState.ISOLATED -> stepSpec.targetId
+            nodeStates[stepSpec.sourceId] == NodeState.ISOLATED -> stepSpec.sourceId
+            else -> null
+        }
+        val targetPos = activeScenario.nodes.firstOrNull { it.id == stepSpec.targetId }?.pos
+            ?: Vec3(0f, 0f, 0f)
+
+        if (blockedAtId == null) {
             nodeStates[stepSpec.targetId] = stepSpec.newState
             activeThreatEdges += (stepSpec.sourceId to stepSpec.targetId)
             healthScore = (healthScore + stepSpec.healthDelta).coerceIn(0, 100)
+            lastAudioCue = SpatialAudioCue(
+                cueType = stepSpec.audioCue,
+                emitterPos = targetPos,
+                intensity = if (stepSpec.newState == NodeState.COMPROMISED) 1.0f else 0.72f,
+                seq = ++audioCueSeq,
+                targetNodeId = stepSpec.targetId,
+            )
+            insights += CopilotInsight(
+                step = currentStep,
+                severity = if (stepSpec.newState == NodeState.COMPROMISED) "HIGH" else "WARN",
+                messageZh = stepSpec.copilotZh,
+                messageEn = stepSpec.copilotEn,
+                mitreId = stepSpec.mitreId,
+                forensicLog = stepSpec.forensicLog,
+            )
+        } else {
+            threatsMitigated += 1
+            proactiveInterceptions += 1
+            val mitreSuffix = if (stepSpec.mitreId.isNotBlank()) " (${stepSpec.mitreId})" else ""
+            val blockedAtSource = blockedAtId != stepSpec.targetId
+            lastAudioCue = SpatialAudioCue(
+                cueType = "SHIELD_LOCK",
+                emitterPos = activeScenario.nodes.firstOrNull { it.id == blockedAtId }?.pos ?: targetPos,
+                intensity = 0.88f,
+                seq = ++audioCueSeq,
+                targetNodeId = blockedAtId,
+            )
+            insights += CopilotInsight(
+                step = currentStep,
+                severity = "DEFENSE",
+                messageZh = if (blockedAtSource) {
+                    "源头封堵成功！节点 [$blockedAtId] 隔离盾切断了发往 [${stepSpec.targetId}] 的横向移动$mitreSuffix。"
+                } else {
+                    "预判拦截成功！节点 [${stepSpec.targetId}] 隔离盾提前阻断了针对下一跳的攻击$mitreSuffix。"
+                },
+                messageEn = if (blockedAtSource) {
+                    "Source contained! Shield on [$blockedAtId] cut lateral movement toward [${stepSpec.targetId}]$mitreSuffix."
+                } else {
+                    "Proactive interception! Shield on [${stepSpec.targetId}] blocked incoming attack$mitreSuffix."
+                },
+                mitreId = stepSpec.mitreId,
+                forensicLog = "BLOCKED ${stepSpec.sourceId} -> ${stepSpec.targetId} by ZERO_TRUST_SHIELD@$blockedAtId",
+            )
         }
-
-        val targetPos = activeScenario.nodes.firstOrNull { it.id == stepSpec.targetId }?.pos
-            ?: Vec3(0f, 0f, 0f)
-        lastAudioCue = SpatialAudioCue(
-            cueType = stepSpec.audioCue,
-            emitterPos = targetPos,
-            intensity = if (stepSpec.newState == NodeState.COMPROMISED) 1.0f else 0.7f,
-        )
-        insights += CopilotInsight(
-            step = currentStep,
-            severity = if (stepSpec.newState == NodeState.COMPROMISED) "HIGH" else "WARN",
-            messageZh = stepSpec.copilotZh,
-            messageEn = stepSpec.copilotEn,
-        )
         return snapshot()
     }
 
@@ -175,29 +257,111 @@ class CyberPrismEngine(scenarios: List<ScenarioSpec>) {
             return snapshot()
         }
 
+        var remediated = false
         cm.targetNodeIds.forEach { nid ->
-            if (nodeStates.containsKey(nid)) {
-                nodeStates[nid] = cm.effectState
+            val current = nodeStates[nid] ?: return@forEach
+            if (current == NodeState.ALERT || current == NodeState.COMPROMISED) remediated = true
+            when {
+                current == NodeState.ISOLATED && cm.effectState == NodeState.HEALTHY ->
+                    preIsolationStates[nid] = NodeState.HEALTHY
+                current != NodeState.ISOLATED && cm.effectState == NodeState.ISOLATED -> {
+                    preIsolationStates[nid] = current
+                    nodeStates[nid] = NodeState.ISOLATED
+                }
+                current != NodeState.ISOLATED -> nodeStates[nid] = cm.effectState
             }
-            activeThreatEdges.removeIf { it.first == nid || it.second == nid }
+            val removed = removeThreatEdgesTouching(nid)
+            if (removed > 0) {
+                remediated = true
+                threatsMitigated += removed
+            }
         }
-        healthScore = (healthScore + cm.healthRestore).coerceIn(0, 100)
+        if (remediated) {
+            healthScore = (healthScore + cm.healthRestore).coerceIn(0, 100)
+        }
         cooldowns[cm.id] = cm.cooldownSteps
 
-        val firstNodePos = activeScenario.nodes.firstOrNull { it.id in cm.targetNodeIds }?.pos
-            ?: Vec3(0f, 0f, 0f)
+        val firstTargetNode = activeScenario.nodes.firstOrNull { it.id in cm.targetNodeIds }
         lastAudioCue = SpatialAudioCue(
             cueType = cm.audioCue,
-            emitterPos = firstNodePos,
+            emitterPos = firstTargetNode?.pos ?: Vec3(0f, 0f, 0f),
             intensity = 0.85f,
+            seq = ++audioCueSeq,
+            targetNodeId = firstTargetNode?.id.orEmpty(),
         )
         insights += CopilotInsight(
             step = currentStep,
             severity = "DEFENSE",
-            messageZh = "已执行对策「${cm.labelZh}」，系统健康度恢复至 $healthScore%。",
-            messageEn = "Applied '${cm.labelEn}'; health restored to $healthScore%.",
+            messageZh = if (remediated) {
+                "已执行对策「${cm.labelZh}」，系统健康度恢复至 $healthScore%。"
+            } else {
+                "已执行预防性对策「${cm.labelZh}」，目标暂无失陷，不计入健康度恢复。"
+            },
+            messageEn = if (remediated) {
+                "Applied '${cm.labelEn}'; health restored to $healthScore%."
+            } else {
+                "Applied preventive '${cm.labelEn}'; no active threat, health unchanged."
+            },
         )
         return snapshot()
+    }
+
+    fun isolateOrRestoreSelected(): SimulationSnapshot {
+        val targetId = selectedNodeId ?: return snapshot()
+        val current = nodeStates[targetId] ?: return snapshot()
+        val pos = activeScenario.nodes.firstOrNull { it.id == targetId }?.pos ?: Vec3(0f, 0f, 0f)
+        if (current == NodeState.ISOLATED) {
+            val restored = preIsolationStates.remove(targetId) ?: NodeState.HEALTHY
+            nodeStates[targetId] = restored
+            manualShields.remove(targetId)
+            insights += CopilotInsight(
+                step = currentStep,
+                severity = if (restored == NodeState.HEALTHY) "INFO" else "WARN",
+                messageZh = "已解除节点 [$targetId] 隔离状态，恢复为 ${restored.name}，恢复流量观测。",
+                messageEn = "Restored node [$targetId] to ${restored.name} for normal inspection.",
+            )
+            lastAudioCue = SpatialAudioCue("PING_PERIMETER", pos, 0.82f, ++audioCueSeq, targetId)
+            return snapshot()
+        }
+        val budget = activeScenario.shieldBudget
+        if (manualShields.size >= budget) {
+            insights += CopilotInsight(
+                step = currentStep,
+                severity = "WARN",
+                messageZh = "隔离盾配额已用尽（${manualShields.size}/$budget），请先解除其他节点隔离或改用对策处置。",
+                messageEn = "Shield budget exhausted (${manualShields.size}/$budget). Release a shield or use a countermeasure.",
+            )
+            return snapshot()
+        }
+        preIsolationStates[targetId] = current
+        manualShields += targetId
+        nodeStates[targetId] = NodeState.ISOLATED
+        val removed = removeThreatEdgesTouching(targetId)
+        if (removed > 0) {
+            threatsMitigated += removed
+            healthScore = (healthScore + 6).coerceIn(0, 100)
+        }
+        insights += CopilotInsight(
+            step = currentStep,
+            severity = "DEFENSE",
+            messageZh = "已手动为节点 [$targetId] 启用空间零信任隔离盾（${manualShields.size}/$budget）。",
+            messageEn = "Isolated node [$targetId] with manual zero-trust shield (${manualShields.size}/$budget).",
+        )
+        lastAudioCue = SpatialAudioCue("SHIELD_LOCK", pos, 0.82f, ++audioCueSeq, targetId)
+        return snapshot()
+    }
+
+    private fun removeThreatEdgesTouching(nodeId: String): Int {
+        val before = activeThreatEdges.size
+        activeThreatEdges.removeIf { it.first == nodeId || it.second == nodeId }
+        return before - activeThreatEdges.size
+    }
+
+    fun isolateNode(nodeId: String): SimulationSnapshot {
+        if (!nodeStates.containsKey(nodeId)) return snapshot()
+        selectedNodeId = nodeId
+        if (nodeStates[nodeId] == NodeState.ISOLATED) return snapshot()
+        return isolateOrRestoreSelected()
     }
 
     fun snapshot(): SimulationSnapshot {
@@ -207,6 +371,7 @@ class CyberPrismEngine(scenarios: List<ScenarioSpec>) {
         val updatedEdges = activeScenario.edges.map { e ->
             e.copy(activeThreat = (e.from to e.to) in activeThreatEdges)
         }
+        val nextForecast = activeScenario.incidentSteps.firstOrNull { it.step == currentStep + 1 }
         return SimulationSnapshot(
             scenarioId = activeScenario.id,
             currentStep = currentStep,
@@ -218,6 +383,162 @@ class CyberPrismEngine(scenarios: List<ScenarioSpec>) {
             cooldowns = cooldowns.toMap(),
             lastAudioCue = lastAudioCue,
             insights = insights.toList(),
+            defenseReport = computeDefenseReport(updatedNodes),
+            recommendedCountermeasure = recommendedCountermeasureFor(updatedNodes),
+            nextStepForecast = nextForecast,
+            proactiveInterceptions = proactiveInterceptions,
+            shieldBudget = activeScenario.shieldBudget,
+            activeShields = manualShields.size,
         )
+    }
+
+    private fun computeDefenseReport(updatedNodes: List<TopologyNode>): DefenseReport? {
+        if (currentStep < activeScenario.incidentSteps.size || activeScenario.incidentSteps.isEmpty()) {
+            return null
+        }
+        val compromised = updatedNodes.count { it.state == NodeState.COMPROMISED }
+        val isolated = updatedNodes.count { it.state == NodeState.ISOLATED }
+        val grade = when {
+            healthScore >= 85 && compromised == 0 -> "S"
+            healthScore >= 70 -> "A"
+            healthScore >= 45 -> "B"
+            else -> "C"
+        }
+        val summaryZh = when (grade) {
+            "S" -> "完美零信任防线！全部关键资产零失陷，成功拦截 $threatsMitigated 次渗透（含 $proactiveInterceptions 次预判拦截）。"
+            "A" -> "防线稳固！快速止损并将健康度保持在 $healthScore%，累计拦截 $threatsMitigated 次。"
+            "B" -> "核心资产基本保全，建议配合下一跳预警更早启用微隔离与诱饵蜜罐。"
+            else -> "防线被多点突破，请优先隔离关键身份与数据库节点后重演。"
+        }
+        val summaryEn =
+            "Grade $grade · Health $healthScore% · Compromised $compromised · Mitigated $threatsMitigated (Proactive $proactiveInterceptions)"
+        return DefenseReport(
+            grade = grade,
+            finalHealth = healthScore,
+            compromisedCount = compromised,
+            isolatedCount = isolated,
+            threatsMitigated = threatsMitigated,
+            summaryZh = summaryZh,
+            summaryEn = summaryEn,
+            proactiveInterceptions = proactiveInterceptions,
+        )
+    }
+
+    private fun recommendedCountermeasureFor(updatedNodes: List<TopologyNode>): Countermeasure? {
+        val readyList = activeScenario.countermeasures.filter { (cooldowns[it.id] ?: 0) <= 0 }
+        if (readyList.isEmpty()) return null
+        val selected = selectedNodeId
+        if (selected != null) {
+            readyList.firstOrNull { selected in it.targetNodeIds }?.let { return it }
+        }
+        val atRiskIds = updatedNodes
+            .filter { it.state == NodeState.COMPROMISED || it.state == NodeState.ALERT }
+            .map { it.id }
+            .toSet()
+        if (atRiskIds.isNotEmpty()) {
+            readyList.firstOrNull { cm -> cm.targetNodeIds.any { it in atRiskIds } }?.let { return it }
+        }
+        return null
+    }
+}
+
+object ScenarioLoader {
+    fun loadFromAssets(context: Context, assetName: String = "scenarios.json"): List<ScenarioSpec> {
+        val raw = context.assets.open(assetName).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        return loadFromJson(raw)
+    }
+
+    fun loadFromJson(rawJson: String): List<ScenarioSpec> {
+        val root = JSONObject(rawJson)
+        val arr = root.getJSONArray("scenarios")
+        val result = mutableListOf<ScenarioSpec>()
+        for (i in 0 until arr.length()) {
+            val s = arr.getJSONObject(i)
+            result += ScenarioSpec(
+                id = s.getString("id"),
+                titleZh = s.getString("title_zh"),
+                titleEn = s.getString("title_en"),
+                descriptionZh = s.getString("description_zh"),
+                initialHealth = s.getInt("initial_health"),
+                nodes = parseNodes(s.getJSONArray("nodes")),
+                edges = parseEdges(s.getJSONArray("edges")),
+                incidentSteps = parseSteps(s.getJSONArray("incident_steps")),
+                countermeasures = parseCountermeasures(s.getJSONArray("countermeasures")),
+                shieldBudget = s.optInt("shield_budget", DEFAULT_SHIELD_BUDGET),
+            )
+        }
+        return result
+    }
+
+    private fun parseNodes(arr: JSONArray): List<TopologyNode> = buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val p = o.getJSONArray("pos")
+            add(
+                TopologyNode(
+                    id = o.getString("id"),
+                    label = o.getString("label"),
+                    role = o.getString("role"),
+                    pos = Vec3(
+                        p.getDouble(0).toFloat(),
+                        p.getDouble(1).toFloat(),
+                        p.getDouble(2).toFloat(),
+                    ),
+                    criticality = o.getInt("criticality"),
+                    servicePort = o.optString("service_port", ""),
+                )
+            )
+        }
+    }
+
+    private fun parseEdges(arr: JSONArray): List<TopologyEdge> = buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            add(TopologyEdge(from = o.getString("from"), to = o.getString("to")))
+        }
+    }
+
+    private fun parseSteps(arr: JSONArray): List<IncidentStep> = buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            add(
+                IncidentStep(
+                    step = o.getInt("step"),
+                    sourceId = o.getString("source_id"),
+                    targetId = o.getString("target_id"),
+                    newState = NodeState.valueOf(o.getString("new_state")),
+                    healthDelta = o.getInt("health_delta"),
+                    audioCue = o.getString("audio_cue"),
+                    copilotZh = o.getString("copilot_zh"),
+                    copilotEn = o.getString("copilot_en"),
+                    mitreId = o.optString("mitre_id", ""),
+                    forensicLog = o.optString("forensic_log", ""),
+                )
+            )
+        }
+    }
+
+    private fun parseCountermeasures(arr: JSONArray): List<Countermeasure> = buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val targetsArr = o.getJSONArray("target_node_ids")
+            val targets = buildList {
+                for (j in 0 until targetsArr.length()) {
+                    add(targetsArr.getString(j))
+                }
+            }
+            add(
+                Countermeasure(
+                    id = o.getString("id"),
+                    labelZh = o.getString("label_zh"),
+                    labelEn = o.getString("label_en"),
+                    targetNodeIds = targets,
+                    effectState = NodeState.valueOf(o.getString("effect_state")),
+                    healthRestore = o.getInt("health_restore"),
+                    cooldownSteps = o.getInt("cooldown_steps"),
+                    audioCue = o.getString("audio_cue"),
+                )
+            )
+        }
     }
 }

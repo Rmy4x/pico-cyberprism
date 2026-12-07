@@ -1,7 +1,7 @@
 package com.cyberprism.ui
 
-import com.cyberprism.engine.SimulationSnapshot
-import com.cyberprism.engine.Vec3
+import com.cyberprism.spatial.engine.SimulationSnapshot
+import com.cyberprism.spatial.engine.Vec3
 
 /**
  * Open-source multi-window spatial coordination specification for PICO OS 6 Spatial SDK.

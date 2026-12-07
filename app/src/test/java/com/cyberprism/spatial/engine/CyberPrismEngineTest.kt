@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CyberPrismEngineTest {
-    private fun fixtureScenarios(): List<ScenarioSpec> = listOf(
+    private fun fixtureScenarios(shieldBudget: Int = DEFAULT_SHIELD_BUDGET): List<ScenarioSpec> = listOf(
         ScenarioSpec(
             id = "s1",
             titleZh = "零信任测试场景",
@@ -61,10 +61,97 @@ class CyberPrismEngineTest {
                     healthRestore = 20,
                     cooldownSteps = 2,
                     audioCue = "VAULT_SEAL",
-                )
+                ),
+                Countermeasure(
+                    id = "patch_web",
+                    labelZh = "修补 Web",
+                    labelEn = "Patch Web",
+                    targetNodeIds = listOf("web"),
+                    effectState = NodeState.HEALTHY,
+                    healthRestore = 10,
+                    cooldownSteps = 1,
+                    audioCue = "SHIELD_LOCK",
+                ),
             ),
+            shieldBudget = shieldBudget,
         )
     )
+
+    private fun stateOf(snap: SimulationSnapshot, id: String) = snap.nodes.first { it.id == id }.state
+
+    @Test
+    fun shieldBudgetCapsSimultaneousManualIsolation() {
+        val engine = CyberPrismEngine(fixtureScenarios(shieldBudget = 2))
+        engine.isolateNode("edge")
+        val two = engine.isolateNode("web")
+        assertEquals(2, two.activeShields)
+        assertEquals(2, two.shieldBudget)
+
+        val rejected = engine.isolateNode("db")
+        assertEquals(NodeState.HEALTHY, stateOf(rejected, "db"))
+        assertEquals(2, rejected.activeShields)
+        assertEquals("WARN", rejected.insights.last().severity)
+
+        engine.selectNode("edge")
+        engine.isolateOrRestoreSelected()
+        val moved = engine.isolateNode("db")
+        assertEquals(NodeState.ISOLATED, stateOf(moved, "db"))
+        assertEquals(2, moved.activeShields)
+    }
+
+    @Test
+    fun isolateRestoreToggleCannotHealOrFarmHealth() {
+        val engine = CyberPrismEngine(fixtureScenarios())
+        engine.stepForward()
+        engine.stepForward()
+        assertEquals(60, engine.snapshot().healthScore)
+
+        val contained = engine.isolateNode("db")
+        assertEquals(66, contained.healthScore)
+        val mitigatedAfterFirst = contained.defenseReport?.threatsMitigated ?: 0
+
+        val restored = engine.isolateOrRestoreSelected()
+        assertEquals(NodeState.COMPROMISED, stateOf(restored, "db"))
+        assertEquals(66, restored.healthScore)
+
+        val again = engine.isolateNode("db")
+        assertEquals(66, again.healthScore)
+        assertEquals(mitigatedAfterFirst, again.defenseReport?.threatsMitigated ?: 0)
+    }
+
+    @Test
+    fun isolatingAttackSourceBlocksNextHop() {
+        val engine = CyberPrismEngine(fixtureScenarios())
+        engine.stepForward()
+        engine.isolateNode("web")
+        val step2 = engine.stepForward()
+        assertEquals(NodeState.HEALTHY, stateOf(step2, "db"))
+        assertEquals(1, step2.proactiveInterceptions)
+        assertEquals("web", step2.lastAudioCue?.targetNodeId)
+    }
+
+    @Test
+    fun preventiveCountermeasureDoesNotRestoreHealth() {
+        val engine = CyberPrismEngine(fixtureScenarios())
+        engine.stepForward()
+        val snap = engine.applyCountermeasure("lock_db")
+        assertEquals(85, snap.healthScore)
+        assertEquals(NodeState.ISOLATED, stateOf(snap, "db"))
+        assertEquals(2, snap.cooldowns["lock_db"])
+        assertEquals(0, snap.activeShields)
+    }
+
+    @Test
+    fun healingCountermeasureKeepsShieldAndCleansStateBehindIt() {
+        val engine = CyberPrismEngine(fixtureScenarios())
+        engine.stepForward()
+        engine.isolateNode("web")
+        val healed = engine.applyCountermeasure("patch_web")
+        assertEquals(NodeState.ISOLATED, stateOf(healed, "web"))
+
+        val released = engine.isolateOrRestoreSelected()
+        assertEquals(NodeState.HEALTHY, stateOf(released, "web"))
+    }
 
     @Test
     fun isolatedNodeBlocksCompromiseAndTracksProactiveForecast() {

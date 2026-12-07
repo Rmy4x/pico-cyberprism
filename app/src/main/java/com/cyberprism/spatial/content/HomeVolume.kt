@@ -248,7 +248,7 @@ fun HomeVolume() {
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "CyberPrism 灵境哨兵 V2.1 · 全息网络战靶场",
+                    text = "CyberPrism 灵境哨兵 V3 · 空间安全数字孪生",
                     color = Color(0xFF38BDF8),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,

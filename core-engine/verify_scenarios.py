@@ -14,29 +14,75 @@ KOTLIN_FILES = [
 ]
 
 
-def _simulate_scenario(sc: dict, use_countermeasures: bool) -> int:
-    """Mirror CyberPrismEngine logic in Python to verify scenario balance & win paths."""
+AT_RISK = {"ALERT", "COMPROMISED"}
+DEFAULT_SHIELD_BUDGET = 3
+
+
+def _simulate_scenario(sc: dict, strategy: str) -> int:
+    """Mirror CyberPrismEngine rules in Python to verify scenario balance & win paths.
+
+    strategy: "none" (no defense), "countermeasures" (apply the engine's recommended
+    countermeasure after each step), "shields" (pre-isolate each forecast target within budget).
+    """
     health = int(sc["initial_health"])
     states = {n["id"]: "HEALTHY" for n in sc["nodes"]}
+    pre_isolation: dict[str, str] = {}
+    threat_edges: set[tuple[str, str]] = set()
+    manual_shields: set[str] = set()
+    budget = int(sc.get("shield_budget", DEFAULT_SHIELD_BUDGET))
     cm_list = sc["countermeasures"]
     cooldowns = {cm["id"]: 0 for cm in cm_list}
 
+    def clamp(v: int) -> int:
+        return max(0, min(100, v))
+
+    def drop_edges(nid: str) -> int:
+        before = len(threat_edges)
+        threat_edges.difference_update({e for e in threat_edges if nid in e})
+        return before - len(threat_edges)
+
+    def apply_cm(cm: dict) -> None:
+        nonlocal health
+        remediated = False
+        for nid in cm["target_node_ids"]:
+            cur = states[nid]
+            remediated |= cur in AT_RISK
+            if cur == "ISOLATED" and cm["effect_state"] == "HEALTHY":
+                pre_isolation[nid] = "HEALTHY"
+            elif cur != "ISOLATED" and cm["effect_state"] == "ISOLATED":
+                pre_isolation[nid] = cur
+                states[nid] = "ISOLATED"
+            elif cur != "ISOLATED":
+                states[nid] = cm["effect_state"]
+            remediated |= drop_edges(nid) > 0
+        if remediated:
+            health = clamp(health + int(cm["health_restore"]))
+        cooldowns[cm["id"]] = int(cm["cooldown_steps"])
+
     steps = sorted(sc["incident_steps"], key=lambda s: s["step"])
-    for idx, step in enumerate(steps):
+    for step in steps:
+        src, target = step["source_id"], step["target_id"]
+        if strategy == "shields" and states[target] != "ISOLATED" and states[src] != "ISOLATED" \
+                and len(manual_shields) < budget:
+            pre_isolation[target] = states[target]
+            states[target] = "ISOLATED"
+            manual_shields.add(target)
+            if drop_edges(target) > 0:
+                health = clamp(health + 6)
+
         for k in cooldowns:
             cooldowns[k] = max(0, cooldowns[k] - 1)
-        target = step["target_id"]
-        if states[target] != "ISOLATED":
+        if states[target] != "ISOLATED" and states[src] != "ISOLATED":
             states[target] = step["new_state"]
-            health = max(0, min(100, health + int(step["health_delta"])))
+            threat_edges.add((src, target))
+            health = clamp(health + int(step["health_delta"]))
 
-        if use_countermeasures and idx < len(cm_list):
-            cm = cm_list[idx]
-            if cooldowns[cm["id"]] == 0:
-                for nid in cm["target_node_ids"]:
-                    states[nid] = cm["effect_state"]
-                health = max(0, min(100, health + int(cm["health_restore"])))
-                cooldowns[cm["id"]] = int(cm["cooldown_steps"])
+        if strategy == "countermeasures":
+            at_risk = {nid for nid, st in states.items() if st in AT_RISK}
+            ready = [cm for cm in cm_list if cooldowns[cm["id"]] <= 0]
+            pick = next((cm for cm in ready if any(t in at_risk for t in cm["target_node_ids"])), None)
+            if pick:
+                apply_cm(pick)
 
     return health
 
@@ -72,13 +118,15 @@ def verify_scenarios() -> None:
             assert all(nid in node_set for nid in cm["target_node_ids"]), f"{sid}: invalid cm target {cm}"
             assert cm["effect_state"] in {"HEALTHY", "ISOLATED"}
 
-        unmanaged_health = _simulate_scenario(sc, use_countermeasures=False)
-        defended_health = _simulate_scenario(sc, use_countermeasures=True)
+        unmanaged_health = _simulate_scenario(sc, "none")
+        defended_health = _simulate_scenario(sc, "countermeasures")
+        shielded_health = _simulate_scenario(sc, "shields")
         assert unmanaged_health < 60, f"{sid}: unmanaged incident too mild ({unmanaged_health})"
         assert defended_health >= 80, f"{sid}: countermeasures insufficient ({defended_health})"
+        assert shielded_health >= 85, f"{sid}: perfect forecasting cannot reach S ({shielded_health})"
         print(
             f"[PASS] Scenario '{sid}': {len(nodes)} nodes, {len(sc['edges'])} edges | "
-            f"unmanaged={unmanaged_health}% vs defended={defended_health}%"
+            f"unmanaged={unmanaged_health}% vs countermeasures={defended_health}% vs shields={shielded_health}%"
         )
 
 
