@@ -69,13 +69,13 @@ fun CopilotPanelWindow() {
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "AI Copilot 态势研判",
+                    text = "哨兵助手 · 攻防解说",
                     color = Color(0xFFA855F7),
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "HRTF 空间声场 · ATT&CK 取证 · 攻击链研判",
+                    text = "基于 ATT&CK 剧本的规则研判引擎 · HRTF 空间声场",
                     color = Color(0xFF94A3B8),
                     fontSize = 12.sp,
                 )
@@ -98,7 +98,7 @@ fun CopilotPanelWindow() {
             }
         }
 
-        // AI Copilot Recommended Countermeasure Card
+        // Sentinel Assistant Recommended Countermeasure Card
         val rec = snapshot?.recommendedCountermeasure
         if (rec != null) {
             Column(
@@ -111,7 +111,7 @@ fun CopilotPanelWindow() {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = "AI 建议优先处置 · ${rec.labelZh}",
+                    text = "助手建议 · ${rec.labelZh}",
                     color = Color(0xFFD8B4FE),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
@@ -225,7 +225,11 @@ fun CopilotPanelWindow() {
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "ID: ${selectedNode.id} · ${selectedNode.role}$portPart · 关键度 ${selectedNode.criticality}/5",
+                            text = if (uiState.expertMode) {
+                                "ID: ${selectedNode.id} · ${selectedNode.role}$portPart · 关键度 ${selectedNode.criticality}/5"
+                            } else {
+                                selectedNode.descZh.ifBlank { nodeStateLabel(selectedNode.state) }
+                            },
                             color = Color(0xFF94A3B8),
                             fontSize = 11.sp,
                         )
@@ -349,13 +353,19 @@ fun CopilotPanelWindow() {
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         ) {
                             Text(
-                                text = "${insight.severity} · S${insight.step}",
+                                text = if (uiState.expertMode) {
+                                    "${insight.severity} · S${insight.step}"
+                                } else if (insight.step == 0) {
+                                    "开场"
+                                } else {
+                                    "第 ${insight.step} 步"
+                                },
                                 color = sevColor,
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
-                        if (insight.mitreId.isNotBlank()) {
+                        if (uiState.expertMode && insight.mitreId.isNotBlank()) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
@@ -365,31 +375,47 @@ fun CopilotPanelWindow() {
                                 Text(
                                     text = insight.mitreId,
                                     color = Color(0xFFFDE68A),
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
                         }
                     }
-                    Text(
-                        text = insight.messageZh,
-                        color = Color(0xFFF1F5F9),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    if (insight.forensicLog.isNotBlank()) {
+                    if (uiState.expertMode) {
                         Text(
-                            text = insight.forensicLog,
-                            color = Color(0xFF67E8F9),
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
+                            text = insight.messageZh,
+                            color = Color(0xFFF1F5F9),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
                         )
+                        if (insight.forensicLog.isNotBlank()) {
+                            Text(
+                                text = insight.forensicLog,
+                                color = Color(0xFF67E8F9),
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        Text(
+                            text = insight.messageEn,
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp,
+                        )
+                    } else {
+                        Text(
+                            text = insight.plainZh.ifBlank { insight.messageZh },
+                            color = Color(0xFFF1F5F9),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (insight.tipZh.isNotBlank()) {
+                            Text(
+                                text = "💡 ${insight.tipZh}",
+                                color = Color(0xFF93C5FD),
+                                fontSize = 11.sp,
+                            )
+                        }
                     }
-                    Text(
-                        text = insight.messageEn,
-                        color = Color(0xFF94A3B8),
-                        fontSize = 11.sp,
-                    )
                 }
             }
         }

@@ -193,7 +193,11 @@ fun HomeVolume() {
                                 }
                             }
                             Text(
-                                text = "${selectedNode.role}$portPart · 关键度 ${selectedNode.criticality}/5",
+                                text = if (uiState.expertMode) {
+                                    "${selectedNode.role}$portPart · 关键度 ${selectedNode.criticality}/5"
+                                } else {
+                                    selectedNode.descZh.ifBlank { "${selectedNode.role}$portPart · 关键度 ${selectedNode.criticality}/5" }
+                                },
                                 color = Color(0xFF94A3B8),
                                 fontSize = 11.sp,
                             )
@@ -265,7 +269,7 @@ fun HomeVolume() {
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "CyberPrism 灵境哨兵 V3 · 空间安全数字孪生",
+                    text = "CyberPrism 灵境哨兵 V4 · 空间安全数字孪生",
                     color = Color(0xFF38BDF8),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
@@ -282,6 +286,22 @@ fun HomeVolume() {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (uiState.tutorialStep > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF78350F).copy(alpha = 0.72f))
+                            .border(1.dp, Color(0xFFFBBF24), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = "📖 新手引导 ${uiState.tutorialStep}/5",
+                            color = Color(0xFFFEF3C7),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
                 if (uiState.demoMode) {
                     Box(
                         modifier = Modifier
@@ -460,7 +480,7 @@ fun HomeVolume() {
                     contentColor = Color(0xFFD8B4FE),
                 ),
             ) {
-                Text("右Copilot", fontSize = 12.sp)
+                Text("哨兵助手", fontSize = 12.sp)
             }
             Button(
                 onClick = {

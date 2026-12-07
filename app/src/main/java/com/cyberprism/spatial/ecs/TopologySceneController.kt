@@ -557,7 +557,7 @@ class TopologySceneController {
         val effectiveRev = maxOf(assetRevision, loadedAssetRevision)
 
         if (builtScenarioId != snapshot.scenarioId || builtAssetRevision != effectiveRev || rootEntity == null) {
-            rebuildScene(content, snapshot.scenarioId, effectiveRev, snapshot.nodes, snapshot.edges)
+            rebuildScene(content, snapshot.scenarioId, effectiveRev, snapshot.nodes, snapshot.edges, state.expertMode)
         }
 
         val root = rootEntity ?: return
@@ -581,11 +581,11 @@ class TopologySceneController {
                         isSelected ||
                         vis.role == "crown_jewel"
                 )
-                val npKey = "${node.id}:${node.state.name}"
+                val npKey = "${node.id}:${node.state.name}:${state.expertMode}"
                 vis.nameplateEntity?.let { np ->
                     if (shouldShowNameplate && appliedNameplateKeys[node.id] != npKey) {
                         appliedNameplateKeys[node.id] = npKey
-                        setEntityMaterial(np, getOrCreateNameplateMaterial(vis.node, node.state))
+                        setEntityMaterial(np, getOrCreateNameplateMaterial(vis.node, node.state, state.expertMode))
                     }
                     val justShown = shouldShowNameplate && !np.selfEnabled
                     if (np.selfEnabled != shouldShowNameplate) {
@@ -855,6 +855,7 @@ class TopologySceneController {
         assetRevision: Int,
         nodes: List<TopologyNode>,
         edges: List<TopologyEdge>,
+        expertMode: Boolean,
     ) {
         attachedCalloutRef = null
         rootEntity?.destroy(recursively = true)
@@ -929,7 +930,7 @@ class TopologySceneController {
             nodeBasePositions[node.id] = scaledPos
 
             val radius = 0.0195f + node.criticality.coerceIn(1, 5) * 0.0022f
-            val visuals = buildArtistHardwareTwin(node, scaledPos, radius)
+            val visuals = buildArtistHardwareTwin(node, scaledPos, radius, expertMode)
             root.addChild(visuals.container)
             nodeVisuals[node.id] = visuals
             if (node.role == "crown_jewel" || node.role == "decoy" || node.role == "perimeter") {
@@ -1120,6 +1121,7 @@ class TopologySceneController {
         node: TopologyNode,
         scaledPos: Vector3,
         radius: Float,
+        expertMode: Boolean,
     ): NodeVisuals {
         val container = Entity().apply {
             setName("node:${node.id}")
@@ -1174,9 +1176,9 @@ class TopologySceneController {
         // Floating frosted pill nameplate (hidden unless node is Compromised / Alert / Isolated / Selected / Crown Jewel)
         val nameplateMesh = quadMeshes["nameplate_quad.glb"]
         val nameplateEntity = if (nameplateMesh != null) {
-            val initNpKey = "${node.id}:${node.state.name}"
+            val initNpKey = "${node.id}:${node.state.name}:$expertMode"
             appliedNameplateKeys[node.id] = initNpKey
-            val npMat = getOrCreateNameplateMaterial(node, node.state)
+            val npMat = getOrCreateNameplateMaterial(node, node.state, expertMode)
             ModelEntity(nameplateMesh, npMat).apply {
                 setName("nameplate:${node.id}")
                 transformOf(this).apply {
@@ -1200,8 +1202,20 @@ class TopologySceneController {
         )
     }
 
-    private fun getOrCreateNameplateMaterial(node: TopologyNode, state: NodeState): UnlitMaterial {
-        val key = "${node.id}:${state.name}"
+    private fun ellipsizeByWidth(paint: Paint, text: String, maxWidthPx: Float): String {
+        if (paint.measureText(text) <= maxWidthPx) return text
+        val ellipsis = "…"
+        val avail = (maxWidthPx - paint.measureText(ellipsis)).coerceAtLeast(16f)
+        val count = paint.breakText(text, true, avail, null)
+        return text.take(count.coerceAtLeast(1)) + ellipsis
+    }
+
+    private fun getOrCreateNameplateMaterial(
+        node: TopologyNode,
+        state: NodeState,
+        expertMode: Boolean,
+    ): UnlitMaterial {
+        val key = "${node.id}:${state.name}:$expertMode"
         nameplateMaterials[key]?.let { return it }
 
         val w = 320
@@ -1219,13 +1233,6 @@ class TopologySceneController {
             NodeState.ALERT -> 0xFFFFB020.toInt()
             NodeState.COMPROMISED -> 0xFFFF3B5C.toInt()
             NodeState.ISOLATED -> 0xFF38BDF8.toInt()
-        }
-
-        val stateBadgeText = when (state) {
-            NodeState.HEALTHY -> "SAFE"
-            NodeState.ALERT -> "ALERT"
-            NodeState.COMPROMISED -> "BREACH"
-            NodeState.ISOLATED -> "LOCKED"
         }
 
         // Translucent VisionOS dark glass pill with 1.8px hairline stroke
@@ -1249,23 +1256,41 @@ class TopologySceneController {
         }
         canvas.drawCircle(24f, h * 0.5f, 6.5f, dotPaint)
 
-        // Asset display label
+        val maxTextWidthPx = w - 40f - 16f
+
+        // Asset display label (pixel-accurate breakText truncation for CJK & Latin)
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFFF8FAFC.toInt()
             textSize = 24f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
-        val clippedTitle = if (node.label.length > 15) node.label.take(14) + "…" else node.label
+        val clippedTitle = ellipsizeByWidth(titlePaint, node.label, maxTextWidthPx)
         canvas.drawText(clippedTitle, 40f, 35f, titlePaint)
 
-        // Subtle port & status subtitle
+        // Mode-aware status subtitle
         val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF94A3B8.toInt()
             textSize = 17f
-            typeface = Typeface.MONOSPACE
+            typeface = if (expertMode) Typeface.MONOSPACE else Typeface.SANS_SERIF
         }
-        val subLine = if (node.servicePort.isNotBlank()) "${node.servicePort}  ·  $stateBadgeText" else stateBadgeText
-        canvas.drawText(subLine, 40f, 59f, subPaint)
+        val rawSub = if (expertMode) {
+            val stateBadgeText = when (state) {
+                NodeState.HEALTHY -> "SAFE"
+                NodeState.ALERT -> "ALERT"
+                NodeState.COMPROMISED -> "BREACH"
+                NodeState.ISOLATED -> "LOCKED"
+            }
+            if (node.servicePort.isNotBlank()) "${node.servicePort}  ·  $stateBadgeText" else stateBadgeText
+        } else {
+            when (state) {
+                NodeState.HEALTHY -> "安全"
+                NodeState.ALERT -> "告警"
+                NodeState.COMPROMISED -> "被入侵"
+                NodeState.ISOLATED -> "已隔离"
+            }
+        }
+        val clippedSub = ellipsizeByWidth(subPaint, rawSub, maxTextWidthPx)
+        canvas.drawText(clippedSub, 40f, 59f, subPaint)
 
         val tex = TextureResource.create(bmp).apply {
             runCatching { toGlobal() }

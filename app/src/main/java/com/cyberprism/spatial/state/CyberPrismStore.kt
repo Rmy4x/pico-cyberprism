@@ -5,6 +5,7 @@ import com.cyberprism.spatial.engine.CyberPrismEngine
 import com.cyberprism.spatial.engine.ScenarioLoader
 import com.cyberprism.spatial.engine.ScenarioSpec
 import com.cyberprism.spatial.engine.SimulationSnapshot
+import com.cyberprism.spatial.engine.starsFor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,29 +25,119 @@ data class CyberPrismUiState(
     val challengeMode: Boolean = false,
     val waveCountdownSec: Int = 6,
     val demoMode: Boolean = false,
+    val expertMode: Boolean = false,
+    val tutorialStep: Int = 0,
+    val quizAnswer: Int? = null,
+    val progress: Map<String, LevelProgress> = emptyMap(),
 )
 
 /**
  * Shared reactive state store coordinating the 3D Volumetric Topology View
- * with the Left Control Deck and Right AI Copilot Planar Windows.
+ * with the Left Control Deck and Right Sentinel Assistant Planar Windows.
  */
 object CyberPrismStore {
     private const val CHALLENGE_WAVE_SECONDS = 6
     private var engine: CyberPrismEngine? = null
+    private var progressRepo: ProgressRepository? = null
     private val _uiState = MutableStateFlow(CyberPrismUiState())
     val uiState: StateFlow<CyberPrismUiState> = _uiState.asStateFlow()
 
     @Synchronized
     fun ensureInitialized(context: Context) {
         if (engine != null) return
+        val repo = ProgressRepository(context.applicationContext)
+        progressRepo = repo
         val loaded = ScenarioLoader.loadFromAssets(context)
         val instance = CyberPrismEngine(loaded)
         engine = instance
+        val sortedScenarios = instance.listScenarios()
+        val initialProgress = repo.loadProgress(sortedScenarios.map { it.id })
         _uiState.value = CyberPrismUiState(
             initialized = true,
-            scenarios = instance.listScenarios(),
+            scenarios = sortedScenarios,
             activeScenario = instance.getActiveScenario(),
             snapshot = instance.snapshot(),
+            progress = initialProgress,
+        )
+        if (!repo.isTutorialDone()) {
+            startTutorial()
+        }
+    }
+
+    private fun maybeAdvanceTutorial(currentTutorialStep: Int, snap: SimulationSnapshot): Int {
+        var next = currentTutorialStep
+        if (next == 2 && snap.currentStep >= 1) next = 3
+        if (next == 3 && snap.activeShields >= 1) next = 4
+        if (next == 4 && snap.proactiveInterceptions >= 1) next = 5
+        return next
+    }
+
+    private fun recordBestStarsIfNeeded(
+        snap: SimulationSnapshot,
+        currentProgress: Map<String, LevelProgress>,
+    ): Map<String, LevelProgress> {
+        val report = snap.defenseReport ?: return currentProgress
+        val stars = starsFor(report)
+        val existing = currentProgress[snap.scenarioId] ?: LevelProgress()
+        if (stars <= existing.bestStars) return currentProgress
+        progressRepo?.saveBestStarsIfHigher(snap.scenarioId, stars)
+        return currentProgress + (snap.scenarioId to existing.copy(bestStars = stars))
+    }
+
+    @Synchronized
+    fun toggleExpertMode() {
+        _uiState.value = _uiState.value.copy(expertMode = !_uiState.value.expertMode)
+    }
+
+    @Synchronized
+    fun startTutorial() {
+        val instance = engine ?: return
+        val homeId = instance.listScenarios().firstOrNull { it.id == "home_network_defense" }?.id
+            ?: instance.listScenarios().firstOrNull()?.id
+            ?: return
+        val snap = instance.loadScenario(homeId)
+        _uiState.value = _uiState.value.copy(
+            activeScenario = instance.getActiveScenario(),
+            snapshot = snap,
+            tutorialStep = 1,
+            quizAnswer = null,
+            autoPlay = false,
+            challengeMode = false,
+            demoMode = false,
+            waveCountdownSec = CHALLENGE_WAVE_SECONDS,
+        )
+    }
+
+    @Synchronized
+    fun advanceTutorial() {
+        val cur = _uiState.value
+        if (cur.tutorialStep == 1) {
+            _uiState.value = cur.copy(tutorialStep = 2)
+        }
+    }
+
+    @Synchronized
+    fun skipTutorial() {
+        progressRepo?.setTutorialDone(true)
+        _uiState.value = _uiState.value.copy(tutorialStep = 0)
+    }
+
+    @Synchronized
+    fun answerQuiz(index: Int) {
+        val cur = _uiState.value
+        val active = cur.activeScenario ?: return
+        val quiz = active.quiz ?: return
+        var nextProgress = cur.progress
+        if (index == quiz.answerIndex) {
+            progressRepo?.markQuizPassed(active.id)
+            val prev = nextProgress[active.id] ?: LevelProgress()
+            if (!prev.quizPassed) {
+                nextProgress = nextProgress + (active.id to prev.copy(quizPassed = true))
+            }
+        }
+        _uiState.value = cur.copy(
+            quizAnswer = index,
+            progress = nextProgress,
         )
     }
 
@@ -60,6 +151,7 @@ object CyberPrismStore {
             autoPlay = false,
             challengeMode = false,
             demoMode = false,
+            quizAnswer = null,
             waveCountdownSec = CHALLENGE_WAVE_SECONDS,
         )
     }
@@ -75,11 +167,14 @@ object CyberPrismStore {
     fun stepForward() {
         val instance = engine ?: return
         val snap = instance.stepForward()
+        val cur = _uiState.value
         val reachedEnd = snap.currentStep >= snap.totalSteps
-        _uiState.value = _uiState.value.copy(
+        _uiState.value = cur.copy(
             snapshot = snap,
-            autoPlay = if (reachedEnd) false else _uiState.value.autoPlay,
-            challengeMode = if (reachedEnd) false else _uiState.value.challengeMode,
+            autoPlay = if (reachedEnd) false else cur.autoPlay,
+            challengeMode = if (reachedEnd) false else cur.challengeMode,
+            tutorialStep = maybeAdvanceTutorial(cur.tutorialStep, snap),
+            progress = recordBestStarsIfNeeded(snap, cur.progress),
         )
     }
 
@@ -92,6 +187,7 @@ object CyberPrismStore {
             autoPlay = false,
             challengeMode = false,
             demoMode = false,
+            quizAnswer = null,
             waveCountdownSec = CHALLENGE_WAVE_SECONDS,
         )
     }
@@ -100,21 +196,36 @@ object CyberPrismStore {
     fun applyCountermeasure(countermeasureId: String) {
         val instance = engine ?: return
         val snap = instance.applyCountermeasure(countermeasureId)
-        _uiState.value = _uiState.value.copy(snapshot = snap)
+        val cur = _uiState.value
+        _uiState.value = cur.copy(
+            snapshot = snap,
+            tutorialStep = maybeAdvanceTutorial(cur.tutorialStep, snap),
+            progress = recordBestStarsIfNeeded(snap, cur.progress),
+        )
     }
 
     @Synchronized
     fun isolateOrRestoreSelected() {
         val instance = engine ?: return
         val snap = instance.isolateOrRestoreSelected()
-        _uiState.value = _uiState.value.copy(snapshot = snap)
+        val cur = _uiState.value
+        _uiState.value = cur.copy(
+            snapshot = snap,
+            tutorialStep = maybeAdvanceTutorial(cur.tutorialStep, snap),
+            progress = recordBestStarsIfNeeded(snap, cur.progress),
+        )
     }
 
     @Synchronized
     fun isolateNode(nodeId: String) {
         val instance = engine ?: return
         val snap = instance.isolateNode(nodeId)
-        _uiState.value = _uiState.value.copy(snapshot = snap)
+        val cur = _uiState.value
+        _uiState.value = cur.copy(
+            snapshot = snap,
+            tutorialStep = maybeAdvanceTutorial(cur.tutorialStep, snap),
+            progress = recordBestStarsIfNeeded(snap, cur.progress),
+        )
     }
 
     @Synchronized
@@ -153,6 +264,7 @@ object CyberPrismStore {
             snapshot = snap,
             autoPlay = false,
             demoMode = false,
+            quizAnswer = null,
             challengeMode = true,
             waveCountdownSec = CHALLENGE_WAVE_SECONDS,
         )
@@ -176,11 +288,14 @@ object CyberPrismStore {
         } else {
             val instance = engine ?: return
             val nextSnap = instance.stepForward()
+            val cur = _uiState.value
             val finished = nextSnap.currentStep >= nextSnap.totalSteps
-            _uiState.value = _uiState.value.copy(
+            _uiState.value = cur.copy(
                 snapshot = nextSnap,
                 challengeMode = !finished,
                 waveCountdownSec = CHALLENGE_WAVE_SECONDS,
+                tutorialStep = maybeAdvanceTutorial(cur.tutorialStep, nextSnap),
+                progress = recordBestStarsIfNeeded(nextSnap, cur.progress),
             )
         }
     }
@@ -193,11 +308,16 @@ object CyberPrismStore {
             _uiState.value = current.copy(demoMode = false)
             return
         }
+        if (current.tutorialStep > 0) {
+            progressRepo?.setTutorialDone(true)
+        }
         _uiState.value = current.copy(
             snapshot = instance.reset(),
             autoPlay = false,
             challengeMode = false,
             demoMode = true,
+            tutorialStep = 0,
+            quizAnswer = null,
             waveCountdownSec = CHALLENGE_WAVE_SECONDS,
         )
     }
@@ -205,11 +325,13 @@ object CyberPrismStore {
     @Synchronized
     fun demoTick() {
         val instance = engine ?: return
-        if (!_uiState.value.demoMode) return
+        val cur = _uiState.value
+        if (!cur.demoMode) return
         val snap = instance.autopilotStep()
-        _uiState.value = _uiState.value.copy(
+        _uiState.value = cur.copy(
             snapshot = snap,
             demoMode = snap.defenseReport == null,
+            progress = recordBestStarsIfNeeded(snap, cur.progress),
         )
     }
 
