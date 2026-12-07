@@ -27,19 +27,23 @@
 
 ---
 
-## 3. V2.0 实机级空间渲染图库（PICO Emulator 6.3.0 实测）
+## 3. V2.0 实机级空间渲染图库（PICO Emulator 6.3.0 近景与 3D 特写实测，共 7 张）
 
-| 全局三窗布局与水平全息雷达底座 | 攻防对抗中：`App Cluster` 告警与 `IAM` 立体力场隔离盾 |
+| 近景三窗全景：攻防对抗进行中 | 3D 全息拓扑与透明力场隔离盾超近特写 |
 | :---: | :---: |
-| ![全局三窗布局](docs/screenshots/01_overview.jpg) | ![攻防对抗与力场隔离](docs/screenshots/02_breach_shield.jpg) |
+| ![近景三窗全景](docs/screenshots/01_hero_panorama.jpg) | ![3D力场隔离盾特写](docs/screenshots/02_3d_shield_closeup.jpg) |
 
-| 全流程防御完成：`演练结案战报 · 评级 S` | 场景二：AI 智能体工具链沙箱隔离沙盘（3D 浮标直达处置） |
+| S 级五盾齐开：`Finance DB` 3D 超近特写 | 左侧控制台特写：`演练结案战报 · 评级 S` 与 3 大场景 |
 | :---: | :---: |
-| ![S级结案战报](docs/screenshots/03_srank_report.jpg) | ![AI智能体沙箱场景](docs/screenshots/04_ai_sandbox.jpg) |
+| ![S级五盾齐开特写](docs/screenshots/03_3d_srank_shields.jpg) | ![左侧控制台特写](docs/screenshots/04_control_deck_closeup.jpg) |
 
-| 场景三：高并发微服务级联雪崩排障（PgSQL 故障定位） |
+| 右侧 AI Copilot 特写：`ObjectAudio HRTF 激活` 与 MITRE 取证流 | 场景二：AI 智能体工具链沙箱隔离近景 |
+| :---: | :---: |
+| ![AI Copilot与HRTF特写](docs/screenshots/05_copilot_hrtf_closeup.jpg) | ![AI智能体沙箱场景](docs/screenshots/06_ai_sandbox_closeup.jpg) |
+
+| 场景三：高并发微服务级联雪崩排障近景（`SRE-02 PgSQL`） |
 | :---: |
-| ![微服务级联雪崩场景](docs/screenshots/05_microservice_cascade.jpg) |
+| ![微服务级联雪崩场景](docs/screenshots/07_microservice_closeup.jpg) |
 
 ---
 
