@@ -29,7 +29,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cyberprism.spatial.engine.NodeState
+import com.cyberprism.spatial.engine.starsFor
 import com.cyberprism.spatial.state.CyberPrismStore
+import com.cyberprism.spatial.state.LevelProgress
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Text
@@ -66,7 +68,7 @@ fun ControlDeckWindow() {
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "CyberPrism 控制台 V3",
+                    text = "CyberPrism 控制台 V4",
                     color = Color(0xFF38BDF8),
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
@@ -151,9 +153,90 @@ fun ControlDeckWindow() {
                             Text(
                                 text = "S$stepNum",
                                 color = if (reached) Color.White else Color(0xFF64748B),
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Tutorial Guide Card (steps 1..5)
+        if (uiState.tutorialStep in 1..5) {
+            val guideText = when (uiState.tutorialStep) {
+                1 -> "欢迎来到灵境哨兵 👋 中间是你家的网络，每个发光的设备都是一个节点，黑客会一跳一跳地入侵。"
+                2 -> "点「单步推演」，看看黑客的第一步。"
+                3 -> "变红 / 变橙的设备被入侵了；琥珀色箭头是黑客的下一步。点下方卡片里的「🛡 预判隔离」，抢先给它上盾！"
+                4 -> "再推进一步，看盾牌挡住攻击 ✨"
+                else -> "干得漂亮！盾最多同时 3 个，用完可以「解隔」腾挪，也可以点右边助手推荐的对策。把这一关守到底吧！"
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF1E293B))
+                    .border(2.dp, Color(0xFFFBBF24), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "📖 新手引导 · 第 ${uiState.tutorialStep} / 5 步",
+                    color = Color(0xFFFBBF24),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = guideText,
+                    color = Color(0xFFF8FAFC),
+                    fontSize = 12.sp,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (uiState.tutorialStep == 1) {
+                        Button(
+                            onClick = {
+                                audio.playSystem(SpatialSoundEffect.OpClick)
+                                CyberPrismStore.advanceTutorial()
+                            },
+                            size = ButtonDefaults.Small,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFD97706),
+                                contentColor = Color.White,
+                            ),
+                        ) {
+                            Text("下一步", fontSize = 12.sp)
+                        }
+                    }
+                    if (uiState.tutorialStep == 5) {
+                        Button(
+                            onClick = {
+                                audio.playSystem(SpatialSoundEffect.StateSuccess)
+                                CyberPrismStore.skipTutorial()
+                            },
+                            size = ButtonDefaults.Small,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF0D9488),
+                                contentColor = Color.White,
+                            ),
+                        ) {
+                            Text("开始挑战", fontSize = 12.sp)
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                audio.playSystem(SpatialSoundEffect.OpClick)
+                                CyberPrismStore.skipTutorial()
+                            },
+                            size = ButtonDefaults.Small,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF334155),
+                                contentColor = Color(0xFFE2E8F0),
+                            ),
+                        ) {
+                            Text("跳过教程", fontSize = 12.sp)
                         }
                     }
                 }
@@ -186,17 +269,22 @@ fun ControlDeckWindow() {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val forecastTitle = if (uiState.expertMode) {
+                        if (alreadyShielded) "下一跳已设防 · Step ${forecast.step}" else "下一跳攻击预警 · Step ${forecast.step}"
+                    } else {
+                        if (alreadyShielded) "已设防 · 第 ${forecast.step} 步" else "黑客下一步 · 第 ${forecast.step} 步"
+                    }
                     Text(
-                        text = if (alreadyShielded) "下一跳已设防 · Step ${forecast.step}" else "下一跳攻击预警 · Step ${forecast.step}",
+                        text = forecastTitle,
                         color = if (alreadyShielded) Color(0xFF1EE3CF) else Color(0xFFFFB020),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                     )
-                    if (forecast.mitreId.isNotBlank()) {
+                    if (uiState.expertMode && forecast.mitreId.isNotBlank()) {
                         Text(
                             text = forecast.mitreId,
                             color = Color(0xFFFDE68A),
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
@@ -214,21 +302,32 @@ fun ControlDeckWindow() {
                         fontSize = 11.sp,
                     )
                 } else if (!alreadyShielded) {
-                    Button(
-                        onClick = {
-                            audio.playSystem(SpatialSoundEffect.StateSuccess)
-                            CyberPrismStore.isolateNode(forecast.targetId)
+                    val highlightIsolate = uiState.tutorialStep == 3
+                    Box(
+                        modifier = if (highlightIsolate) {
+                            Modifier
+                                .border(2.dp, Color(0xFFFBBF24), RoundedCornerShape(20.dp))
+                                .padding(2.dp)
+                        } else {
+                            Modifier
                         },
-                        size = ButtonDefaults.Small,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFD97706),
-                            contentColor = Color.White,
-                        ),
                     ) {
-                        Text(
-                            "🛡 预判隔离 ${targetNode?.label ?: forecast.targetId} (${snapshot.activeShields}/${snapshot.shieldBudget})",
-                            fontSize = 12.sp,
-                        )
+                        Button(
+                            onClick = {
+                                audio.playSystem(SpatialSoundEffect.StateSuccess)
+                                CyberPrismStore.isolateNode(forecast.targetId)
+                            },
+                            size = ButtonDefaults.Small,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFD97706),
+                                contentColor = Color.White,
+                            ),
+                        ) {
+                            Text(
+                                "🛡 预判隔离 ${targetNode?.label ?: forecast.targetId} (${snapshot.activeShields}/${snapshot.shieldBudget})",
+                                fontSize = 12.sp,
+                            )
+                        }
                     }
                 } else {
                     Text(
@@ -244,7 +343,7 @@ fun ControlDeckWindow() {
             }
         }
 
-        // Defense After-Action Report Card when scenario completes
+        // Defense After-Action Report Card + Timeline + Quiz + Next Level
         val report = snapshot?.defenseReport
         if (report != null) {
             val gradeColor = when (report.grade) {
@@ -253,6 +352,8 @@ fun ControlDeckWindow() {
                 "B" -> Color(0xFFFFB020)
                 else -> Color(0xFFFF3B5C)
             }
+            val stars = starsFor(report)
+            val starText = "★".repeat(stars) + "☆".repeat(3 - stars)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -268,7 +369,7 @@ fun ControlDeckWindow() {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "演练结案战报 · 评级 ${report.grade}",
+                        text = "演练结案战报 · 评级 ${report.grade} · $starText",
                         color = gradeColor,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
@@ -286,11 +387,153 @@ fun ControlDeckWindow() {
                     fontSize = 12.sp,
                 )
             }
+
+            if (snapshot.stepOutcomes.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF101A2C))
+                        .border(1.dp, Color(0xFF283B5E), RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "复盘时间线 (${snapshot.stepOutcomes.size}步)",
+                        color = Color(0xFF7DD3FC),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    for (outcome in snapshot.stepOutcomes) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            val badge = if (outcome.landed) "❌ 失守" else "✅ 拦住了"
+                            val badgeColor = if (outcome.landed) Color(0xFFFCA5A5) else Color(0xFF5EEAD4)
+                            Text(
+                                text = "$badge · 第${outcome.step}步  ${outcome.plainZh}",
+                                color = badgeColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (outcome.tipZh.isNotBlank()) {
+                                Text(
+                                    text = "💡 ${outcome.tipZh}",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 11.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val quiz = activeScenario?.quiz
+            if (quiz != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF132038))
+                        .border(1.dp, Color(0xFF3B82F6).copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "安全小测验",
+                        color = Color(0xFF93C5FD),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = quiz.questionZh,
+                        color = Color(0xFFF8FAFC),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    quiz.optionsZh.forEachIndexed { idx, option ->
+                        val answered = uiState.quizAnswer
+                        val isCorrect = idx == quiz.answerIndex
+                        val isWrongPick = answered != null && answered == idx && !isCorrect
+                        val optBg = when {
+                            answered != null && isCorrect -> Color(0xFF0F2928)
+                            isWrongPick -> Color(0xFF33141E)
+                            else -> Color(0xFF1E293B)
+                        }
+                        val optBorder = when {
+                            answered != null && isCorrect -> Color(0xFF1EE3CF)
+                            isWrongPick -> Color(0xFFFF3B5C)
+                            else -> Color(0xFF334155)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(optBg)
+                                .border(1.5.dp, optBorder, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    audio.playSystem(
+                                        if (idx == quiz.answerIndex) SpatialSoundEffect.StateSuccess
+                                        else SpatialSoundEffect.StateFailure
+                                    )
+                                    CyberPrismStore.answerQuiz(idx)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = option,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                    if (uiState.quizAnswer != null && quiz.explainZh.isNotBlank()) {
+                        Text(
+                            text = "解析：${quiz.explainZh}",
+                            color = Color(0xFF99F6E4),
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+            }
+
+            val currentIdx = uiState.scenarios.indexOfFirst { it.id == activeScenario?.id }
+            val nextScenario = if (currentIdx >= 0 && currentIdx + 1 < uiState.scenarios.size) {
+                uiState.scenarios[currentIdx + 1]
+            } else {
+                null
+            }
+            Button(
+                onClick = {
+                    audio.playSystem(SpatialSoundEffect.StateSelected)
+                    if (nextScenario != null) {
+                        CyberPrismStore.selectScenario(nextScenario.id)
+                    } else {
+                        CyberPrismStore.resetSimulation()
+                    }
+                },
+                size = ButtonDefaults.Small,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF0284C7),
+                    contentColor = Color.White,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = if (nextScenario != null) "下一关 ▶ ${nextScenario.titleZh}" else "再挑战一次",
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
 
-        // Scenario selector
+        // Level Selector
+        val recommendedId = uiState.scenarios.firstOrNull {
+            (uiState.progress[it.id]?.bestStars ?: 0) == 0
+        }?.id
         Text(
-            text = "实战推演剧本 (${uiState.scenarios.size})",
+            text = "关卡 (${uiState.scenarios.size})",
             color = Color(0xFFE2E8F0),
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
@@ -298,14 +541,27 @@ fun ControlDeckWindow() {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (sc in uiState.scenarios) {
                 val isSelected = sc.id == activeScenario?.id
+                val isRecommended = sc.id == recommendedId
+                val prog = uiState.progress[sc.id] ?: LevelProgress()
                 val cardBg = if (isSelected) Color(0xFF162A45) else Color(0xFF111B2E)
-                val borderCol = if (isSelected) Color(0xFF38BDF8) else Color(0xFF24334D)
+                val borderCol = when {
+                    isSelected -> Color(0xFF38BDF8)
+                    isRecommended -> Color(0xFFFBBF24)
+                    else -> Color(0xFF24334D)
+                }
+                val bestText = if (prog.bestStars > 0) {
+                    "★".repeat(prog.bestStars) + "☆".repeat(3 - prog.bestStars) + " 最佳"
+                } else {
+                    "未通关"
+                }
+                val quizBadge = if (prog.quizPassed) " · ✓ 测验" else ""
+                val diffPart = if (sc.difficultyZh.isNotBlank()) " · ${sc.difficultyZh}" else ""
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(cardBg)
-                        .border(1.dp, borderCol, RoundedCornerShape(14.dp))
+                        .border(if (isSelected || isRecommended) 1.5.dp else 1.dp, borderCol, RoundedCornerShape(14.dp))
                         .clickable {
                             audio.playSystem(SpatialSoundEffect.StateSelected)
                             CyberPrismStore.selectScenario(sc.id)
@@ -319,7 +575,7 @@ fun ControlDeckWindow() {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = sc.titleZh,
+                            text = "第 ${sc.level} 关 · ${sc.titleZh}",
                             color = if (isSelected) Color(0xFF7DD3FC) else Color(0xFFF1F5F9),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
@@ -327,12 +583,27 @@ fun ControlDeckWindow() {
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            text = "${sc.nodes.size}节点",
-                            color = Color(0xFF94A3B8),
-                            fontSize = 11.sp,
-                        )
+                        if (isRecommended) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFF78350F))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "推荐",
+                                    color = Color(0xFFFDE68A),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
                     }
+                    Text(
+                        text = "$bestText$quizBadge$diffPart · ${sc.nodes.size}节点",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 11.sp,
+                    )
                     Text(
                         text = sc.descriptionZh,
                         color = Color(0xFF94A3B8),
@@ -379,19 +650,34 @@ fun ControlDeckWindow() {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Button(
-                onClick = {
-                    audio.playSystem(SpatialSoundEffect.OpClick)
-                    CyberPrismStore.stepForward()
-                },
-                size = ButtonDefaults.Small,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF0284C7),
-                    contentColor = Color.White,
-                ),
-                modifier = Modifier.weight(1f),
+            val highlightStep = uiState.tutorialStep == 2 || uiState.tutorialStep == 4
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .then(
+                        if (highlightStep) {
+                            Modifier
+                                .border(2.dp, Color(0xFFFBBF24), RoundedCornerShape(20.dp))
+                                .padding(2.dp)
+                        } else {
+                            Modifier
+                        }
+                    ),
             ) {
-                Text("单步推演", fontSize = 12.sp)
+                Button(
+                    onClick = {
+                        audio.playSystem(SpatialSoundEffect.OpClick)
+                        CyberPrismStore.stepForward()
+                    },
+                    size = ButtonDefaults.Small,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF0284C7),
+                        contentColor = Color.White,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("单步推演", fontSize = 12.sp)
+                }
             }
             Button(
                 onClick = {
@@ -425,29 +711,30 @@ fun ControlDeckWindow() {
             }
         }
 
+        Button(
+            onClick = {
+                audio.playSystem(SpatialSoundEffect.StateSuccess)
+                CyberPrismStore.isolateOrRestoreSelected()
+            },
+            size = ButtonDefaults.Small,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF1D4ED8),
+                contentColor = Color.White,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            val actionLabel = if (selectedNode?.state == NodeState.ISOLATED) {
+                "解隔 ${selectedNode.label}"
+            } else {
+                "隔离选中节点 (${snapshot?.activeShields ?: 0}/${snapshot?.shieldBudget ?: 0})"
+            }
+            Text(actionLabel, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Button(
-                onClick = {
-                    audio.playSystem(SpatialSoundEffect.StateSuccess)
-                    CyberPrismStore.isolateOrRestoreSelected()
-                },
-                size = ButtonDefaults.Small,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF1D4ED8),
-                    contentColor = Color.White,
-                ),
-                modifier = Modifier.weight(1.2f),
-            ) {
-                val actionLabel = if (selectedNode?.state == NodeState.ISOLATED) {
-                    "解隔 ${selectedNode.label}"
-                } else {
-                    "隔离选中节点 (${snapshot?.activeShields ?: 0}/${snapshot?.shieldBudget ?: 0})"
-                }
-                Text(actionLabel, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
             Button(
                 onClick = {
                     audio.playSystem(SpatialSoundEffect.OpClick)
@@ -473,6 +760,25 @@ fun ControlDeckWindow() {
                 ),
             ) {
                 Text("正视角", fontSize = 12.sp)
+            }
+            Button(
+                onClick = {
+                    audio.playSystem(SpatialSoundEffect.OpClick)
+                    CyberPrismStore.toggleExpertMode()
+                },
+                size = ButtonDefaults.Small,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (uiState.expertMode) Color(0xFF6D28D9) else Color(0xFF1E293B),
+                    contentColor = Color.White,
+                ),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    if (uiState.expertMode) "🎓 专家模式：开" else "🎓 专家模式：关",
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
@@ -518,7 +824,11 @@ fun ControlDeckWindow() {
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "${cm.labelEn} · 恢复 +${cm.healthRestore}%",
+                            text = if (!uiState.expertMode && cm.plainZh.isNotBlank()) {
+                                cm.plainZh
+                            } else {
+                                "${cm.labelEn} · 恢复 +${cm.healthRestore}%"
+                            },
                             color = Color(0xFF94A3B8),
                             fontSize = 11.sp,
                             maxLines = 1,
