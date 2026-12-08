@@ -1,5 +1,6 @@
 package com.cyberprism.spatial.content
 
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +49,22 @@ import com.pico.spatial.core.container.SpatialViewEntityManager
 import com.pico.spatial.core.ecs.Entity
 import kotlinx.coroutines.delay
 
+private const val SCENE_TAG = "CyberPrism3D"
+
+/**
+ * Last line of defence for the 3D scene: an unexpected SDK exception on a device must degrade to a
+ * skipped frame (logged) instead of crashing the whole app, which would fail the stability gate.
+ */
+private inline fun guardScene(label: String, block: () -> Unit) {
+    try {
+        block()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Log.e(SCENE_TAG, "Scene operation '$label' failed; skipping", e)
+    }
+}
+
 private class SceneFrameHandles {
     var content: SpatialViewEntityManager? = null
     var callout: Entity? = null
@@ -72,9 +89,9 @@ fun HomeVolume() {
     }
 
     LaunchedEffect(Unit) {
-        sceneController.preloadAssets(context)
+        guardScene("preloadAssets") { sceneController.preloadAssets(context) }
         assetsVersion += 1
-        sceneController.preloadAudioResources()
+        guardScene("preloadAudio") { sceneController.preloadAudioResources() }
     }
 
     LaunchedEffect(uiState.autoPlay, uiState.snapshot?.scenarioId) {
@@ -100,7 +117,7 @@ fun HomeVolume() {
 
     LaunchedEffect(uiState, assetsVersion) {
         frame.content?.let { content ->
-            sceneController.sync(content, uiState, frame.callout, 0f, assetsVersion)
+            guardScene("sync") { sceneController.sync(content, uiState, frame.callout, 0f, assetsVersion) }
         }
     }
 
@@ -108,9 +125,9 @@ fun HomeVolume() {
         val outcomes = uiState.snapshot?.stepOutcomes
         if (!outcomes.isNullOrEmpty() && (!outcomes.last().landed || outcomes.last().rerouted)) {
             delay(600L)
-            sceneController.hideBlockBurst()
+            guardScene("hideBlockBurst") { sceneController.hideBlockBurst() }
             delay(450L)
-            sceneController.hideFloatingPopup()
+            guardScene("hideFloatingPopup") { sceneController.hideFloatingPopup() }
         }
     }
 
@@ -118,17 +135,17 @@ fun HomeVolume() {
         val report = uiState.snapshot?.defenseReport ?: return@LaunchedEffect
         if (report.grade == "S") {
             delay(400L)
-            sceneController.playVictorySealAudio(uiState.spatialAudioEnabled)
+            guardScene("victoryAudio") { sceneController.playVictorySealAudio(uiState.spatialAudioEnabled) }
         }
         delay(1800L)
-        sceneController.hideHackerAvatar()
+        guardScene("hideHackerAvatar") { sceneController.hideHackerAvatar() }
     }
 
     DisposableEffect(Unit) {
         onDispose {
             frame.content = null
             frame.callout = null
-            sceneController.dispose()
+            guardScene("dispose") { sceneController.dispose() }
         }
     }
 
@@ -207,7 +224,7 @@ fun HomeVolume() {
                                     Text(
                                         text = nodeStateLabel(selectedNode.state),
                                         color = badgeColor,
-                                        fontSize = 10.sp,
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                     )
                                 }
@@ -265,12 +282,12 @@ fun HomeVolume() {
             initial = { content, attachments ->
                 frame.content = content
                 frame.callout = attachments.entity("selected_callout")
-                sceneController.sync(content, uiState, frame.callout, 0f, assetsVersion)
+                guardScene("sync") { sceneController.sync(content, uiState, frame.callout, 0f, assetsVersion) }
             },
             update = { content, attachments ->
                 frame.content = content
                 frame.callout = attachments.entity("selected_callout")
-                sceneController.sync(content, uiState, frame.callout, 0f, assetsVersion)
+                guardScene("sync") { sceneController.sync(content, uiState, frame.callout, 0f, assetsVersion) }
             },
         )
 

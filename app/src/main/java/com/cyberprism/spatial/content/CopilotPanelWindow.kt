@@ -171,7 +171,7 @@ fun CopilotPanelWindow() {
                     Text(
                         text = if (uiState.spatialAudioEnabled) "ObjectAudio HRTF 激活" else "声场已静音",
                         color = if (uiState.spatialAudioEnabled) Color(0xFF67E8F9) else Color(0xFF94A3B8),
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                     )
                 }
